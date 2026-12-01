@@ -43,7 +43,7 @@ opt-level = 3
 [patch.crates-io]
 # rav1d 1.1.0 panics through its C API, aborting the process, when a damaged frame fails before
 # its header is read; the fix (memorysafety/rav1d 6c6f4637) is not yet released (#313).
-rav1d = { git = "https://github.com/memorysafety/rav1d", rev = "6c6f463785a546dea18fd9ca0f14634c2ee0557c" }
+rav1d = { git = "https://github.com/memorysafety/rav1d", rev = "2e7216c20ac2a75de204d6c8d7268b75a45959b4" }
 # vendor/rten is rten 0.28.0 from crates.io with two patches, until rten releases them: a
 # contiguous stride-1 path in src/ops/conv/depthwise.rs, because rustc 1.99 (LLVM 23) compiles the
 # portable loop to twice the instructions LLVM 21 did, making PP-OCR pages 18-28% slower; and a

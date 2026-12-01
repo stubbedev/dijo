@@ -14,8 +14,8 @@ authors = ["Alexander Bugge Stage <hello@stubbe.dev>"]
 static = []
 
 [dependencies]
-flate2 = "1.1.5"
-libloading = "0.9.0"
+flate2 = "1.1.11"
+libloading = "0.9.1"
 
 [build-dependencies]
-flate2 = "1.1.5"
+flate2 = "1.1.11"

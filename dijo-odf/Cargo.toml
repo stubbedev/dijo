@@ -19,4 +19,4 @@ dijo-mime = { path = "../dijo-mime", default-features = false }
 [dev-dependencies]
 dijo-base = { path = "../dijo-base", default-features = false, features = ["testing"] }
 dijo-core = { path = "../dijo-core", default-features = false, features = ["testing"] }
-zip = { version = "9.0.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

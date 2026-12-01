@@ -15,8 +15,8 @@ testing = ["dijo-base/testing"]
 [dependencies]
 dijo-base = { path = "../dijo-base", default-features = false }
 dijo-image = { path = "../dijo-image", default-features = false }
-arrayvec = "0.7.8"
-flate2 = "1.1.5"
+arrayvec = "0.7.9"
+flate2 = "1.1.11"
 hayro-ccitt = "0.5.0"
 hayro-jbig2 = "0.4.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "tiff", "webp", "bmp", "gif", "pnm", "tga", "jpeg"] }
@@ -29,8 +29,8 @@ rc4 = "0.2.0"
 tar = { version = "0.4.46", default-features = false }
 unicode-bidi = "0.3.18"
 unicode-general-category = "1.1.0"
-unicode-normalization = "0.1.25"
-unicode-script = "0.5.8"
+unicode-normalization = "0.1.26"
+unicode-script = "0.5.9"
 
 [dev-dependencies]
 dijo-base = { path = "../dijo-base", default-features = false, features = ["testing"] }

@@ -17,7 +17,7 @@ dijo-base = { path = "../dijo-base", default-features = false }
 dijo-image = { path = "../dijo-image", default-features = false }
 dijo-mime = { path = "../dijo-mime", default-features = false }
 dijo-office = { path = "../dijo-office", default-features = false }
-zip = { version = "9.0.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 dijo-base = { path = "../dijo-base", default-features = false, features = ["testing"] }

@@ -15,10 +15,10 @@ testing = ["dijo-base/testing"]
 [dependencies]
 dijo-base = { path = "../dijo-base", default-features = false }
 dijo-mime = { path = "../dijo-mime", default-features = false }
-flate2 = "1.1.5"
+flate2 = "1.1.11"
 html5ever = "0.40.1"
-regex = "1.13.1"
-url = "2.5.8"
+regex = "1.13.2"
+url = "2.5.9"
 
 [dev-dependencies]
 dijo-base = { path = "../dijo-base", default-features = false, features = ["testing"] }
