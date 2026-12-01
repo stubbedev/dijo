@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install Ninja and NASM, which vcpkg builds with on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update --quiet && sudo apt-get install --yes --no-install-recommends ninja-build nasm
