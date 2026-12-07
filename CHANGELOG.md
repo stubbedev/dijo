@@ -1,3 +1,16 @@
+# 0.2.21 (2026-12-07)
+
+### Security
+
+* `serde_json` is updated to 1.0.157, past RUSTSEC-2026-0649 (deserializing a `RawValue` from a `Map` skipped JSON
+  validation) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow the stack).
+* `pin-project-lite` 0.2.18, which was yanked, is replaced by 0.2.19.
+
+### Changed
+
+* Rust dependencies, including `sha2` 0.11.3 and the `rav1d` pin, the Nix flake inputs and the CI action pins are
+  updated.
+
 # 0.2.20 (2026-11-22)
 
 ### Fixed

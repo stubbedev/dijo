@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "dijo"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "blake3",
  "bytes",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-base"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "aes",
  "ar",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-core"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "criterion",
  "dijo-base",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-html"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "dijo-base",
  "dijo-core",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-image"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "dijo-base",
  "dijo-core",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-mail"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "ar",
  "bzip2",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-media"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "dijo-base",
  "dijo-core",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-mime"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "dijo-base",
  "fancy-regex",
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-native"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "flate2",
  "libloading",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-odf"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "dijo-base",
  "dijo-core",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-office"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "aes",
  "des",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-ooxml"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "dijo-base",
  "dijo-core",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-pdf"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "arrayvec",
  "dijo-base",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-science"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "dijo-base",
  "dijo-core",
@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "dijo-small"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "brotli-decompressor 6.4.1",
  "dijo-base",
