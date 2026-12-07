@@ -12,7 +12,7 @@ permissions:
 jobs:
   licenses:
     name: just licenses
-    uses: stubbedev/lys-ci/.github/workflows/regenerate.yml@6a7bb0303ac32a84006505d6ebb0ba2b3ac927d2
+    uses: stubbedev/lys-ci/.github/workflows/regenerate.yml@aaa6575d4126c0ce57aa4abc6f54ea093843ec6d
     with:
       recipe: licenses
       paths: THIRD-PARTY-LICENSES.md
