@@ -445,14 +445,17 @@ impl<'p> Run<'p, '_> {
             "TD" => {
                 if operands.len() >= 2 {
                     if let Some(y) = number(&operands[1]) {
-                        self.operator("TL", &[Object::Real(-y)])?;
+                        self.operator("TL", &[Object::Real(f64::from(-y))])?;
                         self.operator("Td", operands)?;
                     }
                 }
             }
             "T*" => {
                 let leading = self.state().text.leading;
-                self.operator("Td", &[Object::Real(0.0), Object::Real(-leading)])?;
+                self.operator(
+                    "Td",
+                    &[Object::Real(0.0), Object::Real(f64::from(-leading))],
+                )?;
             }
             "Tm" => {
                 if let Some(matrix) = six_numbers(operands) {

@@ -502,7 +502,7 @@ fn custom(pdf: &Pdf, metadata: &mut Recording, name: &str, value: &Object) {
                 "the custom document information value {name}, a number PDFBox prints as the \
                  document writes it"
             )));
-            let printed = java_float_to_string(*value);
+            let printed = java_float_to_string(*value as f32);
             custom_text(metadata, name, &format!("COSFloat{{{printed}}}"));
         }
     }
