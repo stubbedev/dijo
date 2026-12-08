@@ -250,7 +250,7 @@ fn value_text(pdf: &Pdf, value: &Object, depth: usize) -> String {
         Some(Object::String(bytes, _)) => text_string(bytes),
         Some(Object::Name(name)) => name_string(name),
         Some(Object::Integer(value)) => value.to_string(),
-        Some(Object::Real(value)) => value.to_string(),
+        Some(Object::Real(value)) => (*value as f32).to_string(),
         Some(Object::Boolean(value)) => value.to_string(),
         Some(Object::Array(items)) if depth < MAX_RECURSION_DEPTH => {
             let items: Vec<String> = items

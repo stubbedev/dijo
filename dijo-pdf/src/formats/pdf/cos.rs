@@ -1167,8 +1167,11 @@ pub(super) fn is_dict(object: &Object) -> bool {
 pub(super) fn int_value(object: &Object) -> Option<i32> {
     match object {
         Object::Integer(value) => i32::try_from(*value).ok(),
-        Object::Real(value) if (i32::MIN as f32..i32::MAX as f32).contains(value) => {
-            Some(*value as i32)
+        Object::Real(value) => {
+            let value = *value as f32;
+            (i32::MIN as f32..i32::MAX as f32)
+                .contains(&value)
+                .then_some(value as i32)
         }
         _ => None,
     }
@@ -1178,7 +1181,7 @@ pub(super) fn int_value(object: &Object) -> Option<i32> {
 pub(super) fn float_value(object: &Object) -> Option<f32> {
     match object {
         Object::Integer(value) => Some(*value as f32),
-        Object::Real(value) => Some(*value),
+        Object::Real(value) => Some(*value as f32),
         _ => None,
     }
 }
@@ -1285,7 +1288,7 @@ mod tests {
         assert_eq!(int_value(&Object::Integer(1 << 32)), None);
         assert_eq!(int_value(&Object::Integer(-(1 << 31))), Some(i32::MIN));
         assert_eq!(int_value(&Object::Real(3e9)), None);
-        assert_eq!(int_value(&Object::Real(f32::NAN)), None);
+        assert_eq!(int_value(&Object::Real(f64::NAN)), None);
         assert_eq!(float_value(&Object::Integer(3)), Some(3.0));
         assert_eq!(int_value(&Object::Null), None);
     }

@@ -992,7 +992,7 @@ pub(super) fn number(text: &str) -> Result<Object, String> {
         };
     }
     if text.contains(['.', 'e']) {
-        return real(text).map(Object::Real);
+        return real(text).map(|value| Object::Real(f64::from(value)));
     }
     if let Some(value) = crate::java::parse_long(text) {
         if text
@@ -1129,9 +1129,9 @@ mod tests {
 
     #[test]
     fn repairs_numbers_as_pdfbox_does() {
-        assert_eq!(number("--16.33"), Ok(Object::Real(-16.33)));
-        assert_eq!(number("0.00-33"), Ok(Object::Real(-0.0033)));
-        assert_eq!(number("-12.-1"), Ok(Object::Real(-12.1)));
+        assert_eq!(number("--16.33"), Ok(Object::Real(f64::from(-16.33_f32))));
+        assert_eq!(number("0.00-33"), Ok(Object::Real(f64::from(-0.0033_f32))));
+        assert_eq!(number("-12.-1"), Ok(Object::Real(f64::from(-12.1_f32))));
         assert_eq!(number("-"), Ok(Object::Integer(0)));
         assert_eq!(
             number("99999999999999999999"),
