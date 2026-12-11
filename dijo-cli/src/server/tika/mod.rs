@@ -576,7 +576,7 @@ mod tests {
     fn a_handler_is_named_by_the_path_or_the_config_but_not_both() {
         let config = |handler| RequestConfig {
             handler,
-            ocr_language: None,
+            ..RequestConfig::default()
         };
         let resolved = |target, handler| match resolve(target, &config(handler), &headers(&[])) {
             Ok(Resolved::Content(handler, label)) => Ok(format!("{handler:?} {label}")),

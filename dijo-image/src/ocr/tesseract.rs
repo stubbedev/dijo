@@ -53,8 +53,14 @@ const PARAGRAPH: c_int = 1;
 const LINE: c_int = 2;
 /// `RIL_WORD`: words, as a result iterator steps through them.
 const WORD: c_int = 3;
+/// `PT_HEADING_TEXT`: a block layout analysis took for a heading.
+const HEADING_BLOCK: c_int = 2;
+/// `PT_PULLOUT_TEXT`: a block layout analysis took for text pulled out of the running text.
+const PULLOUT_BLOCK: c_int = 3;
 /// `PT_TABLE`: a block layout analysis found words aligned in columns in.
 const TABLE_BLOCK: c_int = 6;
+/// `PT_CAPTION_TEXT`: a block layout analysis took for a caption.
+const CAPTION_BLOCK: c_int = 8;
 /// `PT_FLOWING_IMAGE` to `PT_VERT_LINE`: the blocks `GetUTF8Text` leaves out, images and lines.
 const IMAGE_AND_LINE_BLOCKS: std::ops::RangeInclusive<c_int> = 9..=13;
 /// `L_SEVERITY_NONE`: Leptonica reports nothing.
@@ -241,6 +247,15 @@ pub(crate) enum Pixels<'a> {
 }
 
 impl Pixels<'_> {
+    /// The width and height of the image.
+    fn extent(&self) -> (u32, u32) {
+        match self {
+            Self::Gray { width, height, .. }
+            | Self::Rgb { width, height, .. }
+            | Self::Encoded { width, height, .. } => (*width, *height),
+        }
+    }
+
     fn describe(&self) -> String {
         match self {
             Self::Gray { width, height, .. } | Self::Rgb { width, height, .. } => {
@@ -267,12 +282,8 @@ impl Pixels<'_> {
     /// The memory the layout tesseract finds in the image takes while it is kept: the binary
     /// image the lines found are removed from, a bit a pixel, and the outlines of what is on it.
     fn layout_footprint(&self) -> u64 {
-        let (width, height) = match self {
-            Self::Gray { width, height, .. }
-            | Self::Rgb { width, height, .. }
-            | Self::Encoded { width, height, .. } => (width, height),
-        };
-        u64::from(*width) * u64::from(*height) / PIXELS_PER_LAYOUT_BYTE
+        let (width, height) = self.extent();
+        u64::from(width) * u64::from(height) / PIXELS_PER_LAYOUT_BYTE
     }
 
     /// Reserves the memory reading the image takes against the budget of the extraction, or
@@ -332,13 +343,15 @@ impl Pixels<'_> {
 }
 
 /// What tesseract read in an image: its text as the text renderer writes it, the mean
-/// confidence of its words from 0 to 100, as `MeanTextConf` takes it, 0 without words, and the
-/// blocks of text it read, in the order their texts make up its text.
+/// confidence of its words from 0 to 100, as `MeanTextConf` takes it, 0 without words, the
+/// blocks of text it read, in the order their texts make up its text, and the width and height
+/// of the image their areas lie in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Reading {
     pub(crate) text: String,
     pub(crate) confidence: i32,
     pub(crate) blocks: Vec<Block>,
+    pub(crate) extent: (u32, u32),
 }
 
 #[cfg(test)]
@@ -705,7 +718,7 @@ impl Tesseract {
                     None => Err(failed()),
                 }
             }
-            Ok(_) => unsafe { text_of(api, handle) }.ok_or_else(failed),
+            Ok(_) => unsafe { text_of(api, handle, image.extent()) }.ok_or_else(failed),
         };
         unsafe { (api.clear)(handle) };
         reading
@@ -1024,8 +1037,8 @@ fn models_under(dir: &std::path::Path) -> Result<BTreeSet<String>, OcrError> {
     Ok(models)
 }
 
-/// The text an engine recognized, and its words' mean confidence.
-unsafe fn text_of(api: &Api, handle: *mut BaseApi) -> Option<Reading> {
+/// The text an engine recognized in an image of `extent`, and its words' mean confidence.
+unsafe fn text_of(api: &Api, handle: *mut BaseApi, extent: (u32, u32)) -> Option<Reading> {
     let found = blocks_of(api, handle)?;
     let order = reading_order(&found);
     let mut found: Vec<Option<Block>> = found.into_iter().map(Some).collect();
@@ -1037,16 +1050,100 @@ unsafe fn text_of(api: &Api, handle: *mut BaseApi) -> Option<Reading> {
         text: blocks.iter().map(|block| block.text.as_str()).collect(),
         confidence: (api.mean_text_conf)(handle),
         blocks,
+        extent,
     })
 }
 
-/// A block of text an engine read: where it lies on the image, its paragraphs' text, and the
-/// mean confidence of its words from 0 to 100, as `Confidence` takes it at the block level.
+/// A block of text an engine read: where it lies on the image, what kind of text layout analysis
+/// took it for, its paragraphs' text, the mean confidence of its words from 0 to 100, as
+/// `Confidence` takes it at the block level, and its paragraphs' lines and words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Block {
     pub(crate) area: Area,
+    pub(crate) kind: TextKind,
     pub(crate) text: String,
     pub(crate) confidence: i32,
+    pub(crate) paragraphs: Vec<Paragraph>,
+}
+
+/// What kind of text layout analysis took a block for, as `PolyBlockType` tells the kinds that
+/// hOCR writes the lines of apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextKind {
+    /// Running text, and every kind hOCR writes as such.
+    Flowing,
+    /// `PT_HEADING_TEXT`.
+    Heading,
+    /// `PT_PULLOUT_TEXT`.
+    Pullout,
+    /// `PT_CAPTION_TEXT`.
+    Caption,
+    /// `PT_TABLE`: words aligned in columns.
+    Table,
+}
+
+impl TextKind {
+    fn of(block_type: c_int) -> Self {
+        match block_type {
+            HEADING_BLOCK => Self::Heading,
+            PULLOUT_BLOCK => Self::Pullout,
+            CAPTION_BLOCK => Self::Caption,
+            TABLE_BLOCK => Self::Table,
+            _ => Self::Flowing,
+        }
+    }
+}
+
+/// A paragraph an engine read: where it lies on the image, and its lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Paragraph {
+    pub(crate) area: Area,
+    pub(crate) lines: Vec<Line>,
+}
+
+/// A line of text an engine read: where it lies on the image, and its words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Line {
+    pub(crate) area: Area,
+    pub(crate) words: Vec<Word>,
+}
+
+/// A word an engine read: its text, where it lies on the image, and the confidence of it from 0
+/// to 100, as hOCR's `x_wconf` takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Word {
+    pub(crate) text: String,
+    pub(crate) area: Area,
+    pub(crate) confidence: i32,
+}
+
+impl Reading {
+    /// Every area of the reading, of its blocks, paragraphs, lines and words, put where `place`
+    /// puts it, in an image of `extent`.
+    pub(crate) fn placed(mut self, extent: (u32, u32), place: impl Fn(Area) -> Area) -> Self {
+        for block in &mut self.blocks {
+            block.area = place(block.area);
+            for paragraph in &mut block.paragraphs {
+                paragraph.area = place(paragraph.area);
+                for line in &mut paragraph.lines {
+                    line.area = place(line.area);
+                    for word in &mut line.words {
+                        word.area = place(word.area);
+                    }
+                }
+            }
+        }
+        Self { extent, ..self }
+    }
+
+    /// The words of the reading, in its order.
+    pub(crate) fn words_mut(&mut self) -> impl Iterator<Item = &mut Word> {
+        self.blocks
+            .iter_mut()
+            .flat_map(|block| &mut block.paragraphs)
+            .flat_map(|paragraph| &mut paragraph.lines)
+            .flat_map(|line| &mut line.words)
+    }
 }
 
 /// A rectangle on an image, in pixels from its top left corner, `right` and `bottom` exclusive.
@@ -1092,10 +1189,10 @@ impl Area {
     }
 }
 
-/// The area of the block a page iterator is in.
-unsafe fn block_area(api: &Api, page: *const PageIterator) -> Area {
+/// The area of the element of `level` a page iterator is in.
+unsafe fn area_of(api: &Api, page: *const PageIterator, level: c_int) -> Area {
     let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
-    (api.bounding_box)(page, BLOCK, &mut left, &mut top, &mut right, &mut bottom);
+    (api.bounding_box)(page, level, &mut left, &mut top, &mut right, &mut bottom);
     Area {
         left,
         top,
@@ -1104,78 +1201,112 @@ unsafe fn block_area(api: &Api, page: *const PageIterator) -> Area {
     }
 }
 
+/// The text of the element of `level` a result iterator is at, none when it has none.
+unsafe fn iterated_text(api: &Api, results: *const ResultIterator, level: c_int) -> Option<String> {
+    let text = (api.iterated_text)(results, level);
+    if text.is_null() {
+        return None;
+    }
+    let owned = CStr::from_ptr(text).to_string_lossy().into_owned();
+    (api.delete_text)(text);
+    Some(owned)
+}
+
 /// The blocks of text an engine read, in its order, each with the text of its paragraphs as
 /// `GetUTF8Text` joins them, or as a table when layout analysis found one in it and its words fall
-/// into columns: images, lines and empty paragraphs left out. None when it read nothing it can
-/// walk through. Only the words of tables are walked through one by one.
+/// into columns, and with the lines and words of its paragraphs: images, lines and empty
+/// paragraphs left out. None when it read nothing it can walk through.
 unsafe fn blocks_of(api: &Api, handle: *mut BaseApi) -> Option<Vec<Block>> {
     let results = NonNull::new((api.result_iterator)(handle))?;
     let page = (api.page_iterator)(results.as_ptr());
     let mut blocks: Vec<Block> = Vec::new();
-    let mut rows: Vec<Vec<table::Word>> = Vec::new();
     let mut new_block = true;
+    let mut in_paragraph = false;
     loop {
         if (api.at_beginning_of)(page, BLOCK) != 0 {
-            tabulate(blocks.last_mut(), &mut rows);
+            tabulate(blocks.last_mut());
             new_block = true;
         }
-        let kind = (api.block_type)(page);
-        let in_table = kind == TABLE_BLOCK;
-        let text = match IMAGE_AND_LINE_BLOCKS.contains(&kind)
-            || (api.at_beginning_of)(page, PARAGRAPH) == 0
+        let block_type = (api.block_type)(page);
+        let text_block = !IMAGE_AND_LINE_BLOCKS.contains(&block_type);
+        if text_block && (api.at_beginning_of)(page, PARAGRAPH) != 0 {
+            let paragraph = iterated_text(api, results.as_ptr(), PARAGRAPH);
+            in_paragraph = paragraph.is_some();
+            if let Some(paragraph) = paragraph {
+                let lines = Paragraph {
+                    area: area_of(api, page, PARAGRAPH),
+                    lines: Vec::new(),
+                };
+                match blocks.last_mut().filter(|_| !new_block) {
+                    Some(block) => {
+                        block.text.push_str(&paragraph);
+                        block.paragraphs.push(lines);
+                    }
+                    None => blocks.push(Block {
+                        area: area_of(api, page, BLOCK),
+                        kind: TextKind::of(block_type),
+                        text: paragraph,
+                        confidence: (api.iterated_confidence)(results.as_ptr(), BLOCK) as i32,
+                        paragraphs: vec![lines],
+                    }),
+                }
+                new_block = false;
+            }
+        }
+        if let Some(paragraph) = blocks
+            .last_mut()
+            .filter(|_| text_block && in_paragraph && !new_block)
+            .and_then(|block| block.paragraphs.last_mut())
         {
-            true => std::ptr::null_mut(),
-            false => (api.iterated_text)(results.as_ptr(), PARAGRAPH),
-        };
-        if !text.is_null() {
-            let paragraph = CStr::from_ptr(text).to_string_lossy();
-            match blocks.last_mut().filter(|_| !new_block) {
-                Some(block) => block.text.push_str(&paragraph),
-                None => blocks.push(Block {
-                    area: block_area(api, page),
-                    text: paragraph.into_owned(),
-                    confidence: (api.iterated_confidence)(results.as_ptr(), BLOCK) as i32,
-                }),
-            }
-            new_block = false;
-            (api.delete_text)(text);
-        }
-        if in_table && !new_block {
             if (api.at_beginning_of)(page, LINE) != 0 {
-                rows.push(Vec::new());
+                paragraph.lines.push(Line {
+                    area: area_of(api, page, LINE),
+                    words: Vec::new(),
+                });
             }
-            if let Some(row) = rows.last_mut() {
-                row.push(word_of(api, page));
+            if let (Some(line), Some(text)) = (
+                paragraph.lines.last_mut(),
+                iterated_text(api, results.as_ptr(), WORD),
+            ) {
+                line.words.push(Word {
+                    text,
+                    area: area_of(api, page, WORD),
+                    confidence: (api.iterated_confidence)(results.as_ptr(), WORD) as i32,
+                });
             }
         }
-        if (api.next)(page, if in_table { WORD } else { PARAGRAPH }) == 0 {
+        if (api.next)(page, WORD) == 0 {
             break;
         }
     }
-    tabulate(blocks.last_mut(), &mut rows);
+    tabulate(blocks.last_mut());
     (api.delete_result_iterator)(results.as_ptr());
     Some(blocks)
 }
 
-/// Writes the block read last as a table when the rows of words read in it fall into columns,
-/// and forgets them.
-fn tabulate(block: Option<&mut Block>, rows: &mut Vec<Vec<table::Word>>) {
-    if let Some(block) = block.filter(|_| !rows.is_empty()) {
-        if let Some(text) = table::tabulated(&block.text, rows) {
-            block.text = text;
-        }
-    }
-    rows.clear();
-}
-
-/// The word a page iterator is at.
-unsafe fn word_of(api: &Api, page: *const PageIterator) -> table::Word {
-    let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
-    (api.bounding_box)(page, WORD, &mut left, &mut top, &mut right, &mut bottom);
-    table::Word {
-        left,
-        right,
-        height: bottom - top,
+/// Writes the block read last as a table when layout analysis found one in it and the rows of
+/// words read in it, its lines, fall into columns.
+fn tabulate(block: Option<&mut Block>) {
+    let Some(block) = block.filter(|block| block.kind == TextKind::Table) else {
+        return;
+    };
+    let rows: Vec<Vec<table::Word>> = block
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.lines)
+        .map(|line| {
+            line.words
+                .iter()
+                .map(|word| table::Word {
+                    left: word.area.left,
+                    right: word.area.right,
+                    height: word.area.height(),
+                })
+                .collect()
+        })
+        .collect();
+    if let Some(text) = table::tabulated(&block.text, &rows) {
+        block.text = text;
     }
 }
 
@@ -1265,8 +1396,10 @@ mod tests {
                 right,
                 bottom,
             },
+            kind: TextKind::Flowing,
             text: String::new(),
             confidence: 0,
+            paragraphs: Vec::new(),
         }
     }
 
@@ -1601,6 +1734,7 @@ mod tests {
             text: String::new(),
             confidence: 0,
             blocks: Vec::new(),
+            extent: (width, height),
         };
         let layouts = Layouts::default();
         assert_eq!(read(None), nothing);

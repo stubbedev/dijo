@@ -203,6 +203,7 @@ fn extractor(request: &ExtractRequest, handler: Option<Handler>) -> Extractor {
         options(request, handler),
         request.ocr,
         request.ocr_lang.as_deref(),
+        request.ocr_output,
         request.passwords.clone(),
         request
             .deadline

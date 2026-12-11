@@ -7,6 +7,7 @@ pub mod bitmap;
 mod decode;
 mod flatten;
 mod heif;
+pub(crate) mod hocr;
 pub mod icc;
 mod java2d;
 pub(crate) mod jbig2;
@@ -24,6 +25,7 @@ mod table;
 mod tesseract;
 mod text;
 
+use std::num::NonZeroU32;
 use std::sync::OnceLock;
 
 use crate::bundle;
@@ -45,7 +47,7 @@ pub(crate) enum ImageRead<'r> {
     /// The reading of a page of a TIFF, numbered from 1, each a page of the output: none for a
     /// page too large or damaged to read.
     Page {
-        number: u32,
+        number: NonZeroU32,
         attempt: Option<&'r Attempt>,
     },
 }
@@ -107,7 +109,7 @@ pub(crate) fn read_image<W>(
                     for (index, output) in std::iter::from_fn(|| outputs.next()).enumerate() {
                         let attempt = output.map_err(Stopped::Ocr)?;
                         write(ImageRead::Page {
-                            number: index as u32 + 1,
+                            number: NonZeroU32::MIN.saturating_add(index as u32),
                             attempt: attempt.as_ref(),
                         })
                         .map_err(Stopped::Writing)?;

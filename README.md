@@ -145,6 +145,7 @@ part's `Content-Disposition` and `Content-Type`. Of the configuration dijo appli
 | --- | --- |
 | `basic-content-handler-factory` `type` | Applied: the handler, on the endpoints without one in the path; naming one in both is refused with 400, as tika-server refuses it. Any other setting is refused. |
 | `tesseract-ocr-parser` `language` | Applied, as `X-Tika-OCRLanguage`; naming the languages in both is refused with 400. |
+| `tesseract-ocr-parser` `outputType` | Applied to images: `HOCR` writes what OCR read as tesseract's hOCR (`ocr_page`, `ocr_carea`, `ocr_par`, `ocr_line`, `ocrx_word` with `bbox` and `x_wconf`) in the `ocr` div, its areas in the image's pixels; `TXT`, the default, writes the text. Any other type is refused with 400. OCRed PDF pages are written as text. |
 | The rest of `tesseract-ocr-parser` (`skipOcr`, `minFileSizeToOcr`, …) and all of `pdf-parser` (`pages.text`, `pages.render.dpi`, `ocrStrategy`, …) | Ignored: dijo OCRs only the images and pages without usable text, at the resolution it picks. |
 | `timeout-limits` | Ignored: dijo stops at `--timeout`. |
 | Any other component | Refused with 400, rather than extracted as if it had not been asked for. |

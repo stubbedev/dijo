@@ -1,4 +1,6 @@
-use dijo_core::{Extractor, Password, PdfOcrStrategy, PdfParserConfig, TesseractOcrConfig};
+use dijo_core::{
+    Extractor, OcrOutputType, Password, PdfOcrStrategy, PdfParserConfig, TesseractOcrConfig,
+};
 
 use std::time::Duration;
 
@@ -25,6 +27,7 @@ pub fn extractor(
     render: RenderOptions,
     ocr: Ocr,
     ocr_lang: Option<&str>,
+    ocr_output: OcrOutputType,
     passwords: Vec<Password>,
     timeout: Option<Duration>,
 ) -> Extractor {
@@ -35,7 +38,8 @@ pub fn extractor(
     };
     let ocr_config = TesseractOcrConfig::new()
         .set_skip_ocr(skip_ocr)
-        .set_language(ocr_lang.unwrap_or(TesseractOcrConfig::AUTO_LANGUAGE));
+        .set_language(ocr_lang.unwrap_or(TesseractOcrConfig::AUTO_LANGUAGE))
+        .set_output_type(ocr_output);
     let extractor = Extractor::new()
         .set_passwords(passwords)
         .set_xml_output(render.needs_xhtml())

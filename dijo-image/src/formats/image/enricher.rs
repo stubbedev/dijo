@@ -5,7 +5,9 @@
 //! and adds a report of how each image was read to the metadata. With OCR skipped it is not
 //! run, where Tika records it though it reads nothing (#114).
 
-use crate::config::ParserConfigs;
+use std::num::NonZeroU32;
+
+use crate::config::{OcrOutputType, ParserConfigs};
 use crate::errors::Error;
 use crate::formats::thrown::{Exception, Thrown};
 use crate::formats::xhtml::{Stop, Xhtml};
@@ -79,7 +81,7 @@ impl OcrReader {
             file_size,
             orientation,
             assumed.as_ref(),
-            |read| write(xhtml, read, page),
+            |read| write(xhtml, read, page, self.settings.output()),
         )
         .map_err(|stopped| match stopped {
             Stopped::Ocr(error) => ocr_failure(error),
@@ -177,16 +179,21 @@ fn too_small(xhtml: &mut Xhtml) -> bool {
 }
 
 /// Writes what the enricher read as `PreparingOcrParser` writes it through Tika's
-/// `EmbeddedContentHandler` and `BodyContentHandler` into the image's document: each reading
-/// after its report, the pages of a TIFF each in a div of class `page`, with a warning for a
-/// page too large or damaged to read.
-fn write(xhtml: &mut Xhtml, read: ImageRead<'_>, page: Option<u32>) -> Result<(), Stop> {
+/// `EmbeddedContentHandler` and `BodyContentHandler` into the image's document, as `output`
+/// asks: each reading after its report, the pages of a TIFF each in a div of class `page`, with a
+/// warning for a page too large or damaged to read.
+fn write(
+    xhtml: &mut Xhtml,
+    read: ImageRead<'_>,
+    page: Option<u32>,
+    output: OcrOutputType,
+) -> Result<(), Stop> {
     match read {
-        ImageRead::One(attempt) => emit(xhtml, attempt, page),
+        ImageRead::One(attempt) => emit(xhtml, attempt, page, output, NonZeroU32::MIN),
         ImageRead::Page { number, attempt } => {
             xhtml.start_element_with("div", &[("class", "page")])?;
             match attempt {
-                Some(attempt) => emit(xhtml, attempt, Some(number))?,
+                Some(attempt) => emit(xhtml, attempt, Some(number.get()), output, number)?,
                 None => xhtml.metadata_mut().add(
                     WARNING,
                     format!("Page {number} of the image is too large or damaged to OCR"),
@@ -197,10 +204,21 @@ fn write(xhtml: &mut Xhtml, read: ImageRead<'_>, page: Option<u32>) -> Result<()
     }
 }
 
-/// `PreparingOcrParser.emit`: the report of a reading, then its text in a div of class `ocr`.
-fn emit(xhtml: &mut Xhtml, attempt: &ocr::Attempt, page: Option<u32>) -> Result<(), Stop> {
+/// `PreparingOcrParser.emit`: the report of a reading on page `page` of the document embedding
+/// the image, then what it read in a div of class `ocr`, as text or as hOCR of the image's page
+/// `image_page`.
+fn emit(
+    xhtml: &mut Xhtml,
+    attempt: &ocr::Attempt,
+    page: Option<u32>,
+    output: OcrOutputType,
+    image_page: NonZeroU32,
+) -> Result<(), Stop> {
     xhtml.metadata_mut().add(ocr::REPORT, attempt.report(page));
-    write_text(xhtml, attempt)
+    match output {
+        OcrOutputType::Txt => write_text(xhtml, attempt),
+        OcrOutputType::Hocr => write_hocr(xhtml, attempt, image_page),
+    }
 }
 
 /// The text of a reading, if it read any, in a div of class `ocr` of `PreparingOcrParser`'s own
@@ -212,6 +230,17 @@ pub fn write_text(xhtml: &mut Xhtml, attempt: &ocr::Attempt) -> Result<(), Stop>
     };
     xhtml.start_element_with("div", &[("class", "ocr")])?;
     xhtml.characters(text)?;
+    end_block(xhtml)
+}
+
+/// What a reading read, if it read anything, as hOCR of page `page` of the image, in a div of
+/// class `ocr`, as Tika's `TesseractOCRParser` passes tesseract's hOCR into the document.
+fn write_hocr(xhtml: &mut Xhtml, attempt: &ocr::Attempt, page: NonZeroU32) -> Result<(), Stop> {
+    let Some(reading) = attempt.reading() else {
+        return Ok(());
+    };
+    xhtml.start_element_with("div", &[("class", "ocr")])?;
+    ocr::hocr::write(xhtml, reading, page)?;
     end_block(xhtml)
 }
 

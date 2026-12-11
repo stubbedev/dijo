@@ -239,20 +239,8 @@ impl Bitmap {
     /// interpolation onto a white canvas that holds all of it, as Java2D draws it; a grey one
     /// stays grey.
     pub(crate) fn rotated(&self, degrees: f64) -> Self {
-        let radians = (-degrees).to_radians();
-        let (sin, cos) = (radians.sin().abs(), radians.cos().abs());
-        let (width, height) = self.dimensions();
-        let (w, h) = (f64::from(width), f64::from(height));
-        let rotated_width = (w * cos + h * sin).ceil() as u32;
-        let rotated_height = (h * cos + w * sin).ceil() as u32;
-        let transform = Affine::rotation(
-            f64::from(rotated_width) / 2.0,
-            f64::from(rotated_height) / 2.0,
-            radians,
-            -w / 2.0,
-            -h / 2.0,
-        );
-        let size = (rotated_width, rotated_height);
+        let (size, transform) = rotation(self.dimensions(), degrees);
+        let (rotated_width, rotated_height) = size;
         let over_white = |alpha: u8, colour: u8| colour + (255 - alpha);
         match self {
             Self::Gray(_) => {
@@ -326,6 +314,28 @@ fn over_black(image: &RgbaImage) -> RgbImage {
 }
 
 /// An image turned or mirrored by an EXIF orientation, its pixels moved as they are.
+/// The width and height of an image of `width` by `height` pixels rotated by -degrees about its
+/// centre onto a canvas that holds all of it, as [`Bitmap::rotated`] rotates it, and the transform
+/// that rotates it with its inverse.
+pub(crate) fn rotation(
+    (width, height): (u32, u32),
+    degrees: f64,
+) -> ((u32, u32), (Affine, Affine)) {
+    let radians = (-degrees).to_radians();
+    let (sin, cos) = (radians.sin().abs(), radians.cos().abs());
+    let (w, h) = (f64::from(width), f64::from(height));
+    let rotated_width = (w * cos + h * sin).ceil() as u32;
+    let rotated_height = (h * cos + w * sin).ceil() as u32;
+    let transform = Affine::rotation(
+        f64::from(rotated_width) / 2.0,
+        f64::from(rotated_height) / 2.0,
+        radians,
+        -w / 2.0,
+        -h / 2.0,
+    );
+    ((rotated_width, rotated_height), transform)
+}
+
 fn oriented<P: Pixel<Subpixel = u8>>(
     image: &ImageBuffer<P, Vec<u8>>,
     orientation: Orientation,

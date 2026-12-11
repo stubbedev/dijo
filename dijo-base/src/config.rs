@@ -1,4 +1,5 @@
-use strum_macros::{Display, EnumString};
+use serde::{Deserialize, Serialize};
+use strum_macros::{Display, EnumString, VariantNames};
 
 /// OCR Strategy for PDF parsing
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString)]
@@ -9,6 +10,39 @@ pub enum PdfOcrStrategy {
     OCR_AND_TEXT_EXTRACTION,
     #[default]
     AUTO,
+}
+
+/// `TesseractOCRConfig.OUTPUT_TYPE`: how what OCR read is written into the document, by the
+/// names Tika gives the types.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Display,
+    EnumString,
+    VariantNames,
+    Serialize,
+    Deserialize,
+)]
+#[strum(serialize_all = "UPPERCASE", ascii_case_insensitive)]
+pub enum OcrOutputType {
+    /// The text, in a div of class `ocr`.
+    #[default]
+    Txt,
+    /// Tesseract's hOCR: the page, its blocks, paragraphs and lines, and each word with its
+    /// bounding box and confidence, in a div of class `ocr`.
+    Hocr,
+}
+
+impl OcrOutputType {
+    /// The names the types are given by, as Tika names them.
+    pub fn names() -> &'static [&'static str] {
+        <Self as strum::VariantNames>::VARIANTS
+    }
 }
 
 macro_rules! parser_config {
@@ -279,6 +313,9 @@ parser_config! {
         /// script of each image with tesseract's orientation and script detection, which needs
         /// the `osd` model, and reads it with an installed model for that script.
         set_language(language: String),
+
+        /// Sets how what OCR read is written: as text, Tika's default, or as hOCR.
+        set_output_type(output_type: OcrOutputType),
     }
 }
 
@@ -295,6 +332,11 @@ impl TesseractOcrConfig {
     /// [`TesseractOcrConfig::AUTO_LANGUAGE`].
     pub fn language(&self) -> Option<&str> {
         self.language.as_deref()
+    }
+
+    /// How what OCR read is written, as text unless set.
+    pub fn output_type(&self) -> OcrOutputType {
+        self.output_type.unwrap_or_default()
     }
 
     /// The whole seconds a tesseract run may take, if set; Tika's `TesseractOCRConfig` allows

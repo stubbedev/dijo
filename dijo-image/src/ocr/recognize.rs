@@ -33,10 +33,10 @@ use std::time::Duration;
 use image::GrayImage;
 use unicode_script::Script;
 
-use super::bitmap::{Bitmap, Density};
-use super::flatten::flatten;
+use super::bitmap::{self, Bitmap, Density};
+use super::flatten::{flatten, Quad};
 use super::ppocr::{ppocr, LineModel, Lines};
-use super::prepare::{self, Orientation};
+use super::prepare::{self, scaled_dimensions, Orientation};
 use super::report::Report;
 use super::script::{
     holds, installed_language, is_script_model, kin, language, language_model, reads_hangul,
@@ -44,11 +44,11 @@ use super::script::{
 };
 use super::slots;
 use super::tesseract::{
-    Area, Block, Detection, Layouts, OcrError, PageSegMode, Pixels, Reading, Tesseract,
+    Area, Block, Detection, Layouts, OcrError, PageSegMode, Paragraph, Pixels, Reading, Tesseract,
     Thresholding,
 };
-use super::text::{corrected, lexicality, with_long_s};
-use crate::config::TesseractOcrConfig;
+use super::text::{corrected, every_long_s_restored, lexicality, long_s_restored, Corrections};
+use crate::config::{OcrOutputType, TesseractOcrConfig};
 use crate::formats::embedded::OcrLanguage;
 use crate::language::{self as detection, DetectedLanguage};
 use crate::unicode::is_letter;
@@ -140,6 +140,7 @@ pub struct OcrSettings {
     language: Language,
     /// The time a run of tesseract may take, or none for no limit.
     timeout: Option<Duration>,
+    output: OcrOutputType,
 }
 
 impl OcrSettings {
@@ -156,7 +157,13 @@ impl OcrSettings {
                 .ok()
                 .filter(|&seconds| seconds > 0)
                 .map(Duration::from_secs),
+            output: config.output_type(),
         }
+    }
+
+    /// How what OCR read is written.
+    pub fn output(&self) -> OcrOutputType {
+        self.output
     }
 
     /// The time a run of tesseract, or of a program decoding an image for it, may take.
@@ -331,6 +338,18 @@ impl Attempt {
         self.confidence() >= MIN_TEXT_CONFIDENCE && self.language_in_its_script().is_some()
     }
 
+    /// The attempt with its areas placed on `image` as it was decoded, and the image it was
+    /// prepared into freed.
+    fn placed_on(mut self, image: &Image<'_>) -> Self {
+        let decoded = image.bitmap.dimensions();
+        self.reading = self.reading.map(|reading| {
+            let place = self.prepared.placement(image, reading.extent);
+            reading.placed(decoded, place)
+        });
+        self.prepared.image = None;
+        self
+    }
+
     /// This attempt, its text dropped when it is noise: text tesseract read with less than
     /// [`MIN_TEXT_CONFIDENCE`] that is not mostly letters, such as the digits and marks it reads
     /// in a texture, or is in no language detected with confidence.
@@ -342,6 +361,7 @@ impl Attempt {
         });
         if let Some(reading) = self.reading.as_mut().filter(|_| noise) {
             reading.text.clear();
+            reading.blocks.clear();
             self.noise = true;
         }
         self
@@ -365,7 +385,7 @@ impl Attempt {
             .exif_orientation(prepared.exif_orientation.map(Orientation::value))
             .prepared(
                 prepared.decoded,
-                prepared.flattened,
+                prepared.flattening.is_some(),
                 prepared.inverted,
                 prepared.despeckled,
                 prepared.quarter_turns,
@@ -384,6 +404,11 @@ impl Attempt {
     /// The text read, unless the image was outside the limits it is read within.
     pub fn text(&self) -> Option<&str> {
         self.reading.as_ref().map(|reading| reading.text.as_str())
+    }
+
+    /// What was read, unless the image was outside the limits it is read within.
+    pub(crate) fn reading(&self) -> Option<&Reading> {
+        self.reading.as_ref()
     }
 }
 
@@ -447,7 +472,8 @@ struct Prepared {
     exif_orientation: Option<Orientation>,
     /// Whether it was decoded to prepare it.
     decoded: bool,
-    flattened: bool,
+    /// The page photographed at an angle it was made flat from, when it was.
+    flattening: Option<Quad>,
     unwarped: bool,
     inverted: bool,
     /// How many regions of light text on a dark ground within it were inverted.
@@ -470,7 +496,7 @@ impl Prepared {
             script,
             exif_orientation: None,
             decoded: false,
-            flattened: false,
+            flattening: None,
             unwarped: false,
             inverted: false,
             inverted_regions: 0,
@@ -478,6 +504,63 @@ impl Prepared {
             quarter_turns: 0,
             skew_degrees: 0.0,
             scale: 1.0,
+        }
+    }
+
+    /// Where an area of the image read, of `extent`, lies on `image` as it was decoded: through
+    /// each step of preparing it undone, in turn from the last, by the edges of its pixels, the
+    /// area bounding its corners so placed, within the image. A page UVDoc flattened, whose
+    /// mapping the model keeps to itself, is taken as the page it flattened stretched to its size.
+    fn placement(&self, image: &Image<'_>, extent: (u32, u32)) -> impl Fn(Area) -> Area {
+        let decoded = image.bitmap.dimensions();
+        let swapped = |(width, height): (u32, u32), swaps: bool| match swaps {
+            true => (height, width),
+            false => (width, height),
+        };
+        let (exif, flattening) = (self.exif_orientation, self.flattening);
+        let oriented = swapped(decoded, exif.is_some_and(Orientation::swaps_sides));
+        let upright = flattening.map_or(oriented, |page| page.dimensions());
+        let turn = Orientation::clockwise(self.quarter_turns);
+        let turned = swapped(upright, turn.is_some_and(Orientation::swaps_sides));
+        let (rotated, unrotation) = match self.skew_degrees != 0.0 {
+            true => {
+                let (size, (_, inverse)) = bitmap::rotation(turned, self.skew_degrees);
+                (size, Some(inverse))
+            }
+            false => (turned, None),
+        };
+        let scaled = match self.scale != 1.0 {
+            true => scaled_dimensions(rotated, self.scale),
+            false => rotated,
+        };
+        let ratio = |to: u32, from: u32| f64::from(to) / f64::from(from.max(1));
+        let unstretch = (ratio(scaled.0, extent.0), ratio(scaled.1, extent.1));
+        let unscale = (ratio(rotated.0, scaled.0), ratio(rotated.1, scaled.1));
+        let source = move |x: f64, y: f64| {
+            let (x, y) = (x * unstretch.0 * unscale.0, y * unstretch.1 * unscale.1);
+            let (x, y) = unrotation.map_or((x, y), |inverse| inverse.apply(x, y));
+            let (x, y) = turn.map_or((x, y), |turn| turn.source_point((x, y), upright));
+            let (x, y) = flattening.map_or((x, y), |page| page.source_point(x, y));
+            exif.map_or((x, y), |exif| exif.source_point((x, y), decoded))
+        };
+        move |area: Area| {
+            let corners = [
+                (area.left, area.top),
+                (area.right, area.top),
+                (area.left, area.bottom),
+                (area.right, area.bottom),
+            ]
+            .map(|(x, y)| source(f64::from(x), f64::from(y)));
+            let within = |value: f64, side: u32| value.clamp(0.0, f64::from(side)) as i32;
+            let (xs, ys) = (corners.map(|(x, _)| x), corners.map(|(_, y)| y));
+            let least = |values: [f64; 4]| values.into_iter().fold(f64::MAX, f64::min);
+            let most = |values: [f64; 4]| values.into_iter().fold(f64::MIN, f64::max);
+            Area {
+                left: within(least(xs).floor(), decoded.0),
+                top: within(least(ys).floor(), decoded.1),
+                right: within(most(xs).ceil(), decoded.0),
+                bottom: within(most(ys).ceil(), decoded.1),
+            }
         }
     }
 
@@ -533,7 +616,7 @@ impl Readable {
 struct Oriented {
     image: Upright,
     exif_orientation: Option<Orientation>,
-    flattened: bool,
+    flattening: Option<Quad>,
     unscaled: [[OnceCell<Unscaled>; 2]; 4],
 }
 
@@ -553,17 +636,20 @@ impl Oriented {
             return Self {
                 image: Upright::Unprepared,
                 exif_orientation: None,
-                flattened: false,
+                flattening: None,
                 unscaled: Default::default(),
             };
         }
         let upright = image
             .orientation
             .map(|orientation| image.bitmap.oriented(orientation));
-        let flat = flatten(upright.as_ref().unwrap_or(image.bitmap)).map(Bitmap::Gray);
+        let (flat, flattening) = match flatten(upright.as_ref().unwrap_or(image.bitmap)) {
+            Some((flat, page)) => (Some(Bitmap::Gray(flat)), Some(page)),
+            None => (None, None),
+        };
         Self {
             exif_orientation: upright.as_ref().and(image.orientation),
-            flattened: flat.is_some(),
+            flattening,
             image: flat
                 .or(upright)
                 .map_or(Upright::AsItIs, |made| Upright::Made(Arc::new(made))),
@@ -696,9 +782,11 @@ impl<'t> Recognizer<'t> {
         assumed: Option<&OcrLanguage>,
     ) -> Result<Recognized, OcrError> {
         let _slot = slots::slot();
-        let mut recognized = self.recognize_preparing(image, assumed)?;
-        recognized.read.prepared.image = None;
-        Ok(recognized)
+        let Recognized { read, language } = self.recognize_preparing(image, assumed)?;
+        Ok(Recognized {
+            read: read.placed_on(image),
+            language,
+        })
     }
 
     /// [`Recognizer::recognize`], the reading kept with the image it was prepared into.
@@ -1007,10 +1095,7 @@ impl<'t> Recognizer<'t> {
             prepared: best
                 .prepared
                 .read_in(Some(script.to_owned()), self.model(Some(script))?),
-            reading: Some(Reading {
-                text: corrected(&reading.text),
-                ..reading
-            }),
+            reading: Some(corrected_reading(reading)),
             noise: false,
             recognizer: Some(LineModel::VERTICAL.name()),
             block_languages: Vec::new(),
@@ -1195,7 +1280,7 @@ impl<'t> Recognizer<'t> {
         let Some(page_script) = prepared.script.as_deref() else {
             return Ok(None);
         };
-        let Some(crop) = cropped(page, block.area) else {
+        let Some((crop, origin)) = cropped(page, block.area) else {
             return Ok(None);
         };
         let installed = self.tesseract.languages()?;
@@ -1299,10 +1384,12 @@ impl<'t> Recognizer<'t> {
             self.read_pixels(gray_rows(&crop, rows), made.density, None, prepared)
         };
         let mut text = String::new();
+        let mut paragraphs = Vec::new();
         let mut models = Vec::new();
         let mut confidence_sum = 0i64;
         let mut words = 0usize;
         for (rows, script) in runs {
+            let top = origin.1 + rows.start as i32;
             let reading = match installed_language(&installed, &script).filter(|_| foreign(&script))
             {
                 Some(model) => {
@@ -1328,12 +1415,26 @@ impl<'t> Recognizer<'t> {
             confidence_sum += i64::from(reading.confidence) * run_words as i64;
             words += run_words;
             text.push_str(&reading.text);
+            let extent = reading.extent;
+            let shifted = reading.placed(extent, |area| Area {
+                left: area.left + origin.0,
+                top: area.top + top,
+                right: area.right + origin.0,
+                bottom: area.bottom + top,
+            });
+            paragraphs.extend(
+                shifted
+                    .blocks
+                    .into_iter()
+                    .flat_map(|block| block.paragraphs),
+            );
         }
         if models.is_empty() {
             return Ok(None);
         }
         Ok(Some(RereadBlock {
             text,
+            paragraphs,
             confidence_sum,
             words,
             models,
@@ -1347,9 +1448,15 @@ impl<'t> Recognizer<'t> {
             .as_mut()
             .filter(|reading| reading.text.contains('f'))
         {
-            reading.text = self
-                .tesseract
-                .with_dictionary(model, |is_word| with_long_s(&reading.text, is_word))?;
+            self.tesseract.with_dictionary(model, |is_word| {
+                let Some(text) = long_s_restored(&reading.text, is_word) else {
+                    return;
+                };
+                reading.text = text;
+                for word in reading.words_mut() {
+                    word.text = every_long_s_restored(&word.text, is_word);
+                }
+            })?;
         }
         Ok(attempt)
     }
@@ -1456,10 +1563,7 @@ impl<'t> Recognizer<'t> {
         };
         let again = Attempt {
             prepared: read.prepared.clone(),
-            reading: Some(Reading {
-                text: corrected(&reread.text),
-                ..reread
-            }),
+            reading: Some(corrected_reading(reread)),
             noise: false,
             recognizer: Some(model.name()),
             block_languages: Vec::new(),
@@ -1584,11 +1688,18 @@ impl<'t> Recognizer<'t> {
             prepared.thresholding(),
             self.settings.timeout,
         )?;
-        Ok(Reading {
-            text: corrected(&reading.text),
-            ..reading
-        })
+        Ok(corrected_reading(reading))
     }
+}
+
+/// A reading with its text, and each of its words alike, corrected.
+fn corrected_reading(mut reading: Reading) -> Reading {
+    let corrections = Corrections::of(&reading.text);
+    reading.text = corrections.apply(&reading.text);
+    for word in reading.words_mut() {
+        word.text = corrections.apply(&word.text);
+    }
+    reading
 }
 
 /// The highest confidence of a block that is not text in a language at which it may be in another
@@ -1610,11 +1721,12 @@ fn foreign_confidence_ceiling(blocks: &[Block], in_language: &[bool]) -> Option<
     (words > 0).then(|| (confidence_sum / words) as i32 - MIN_FOREIGN_SHORTFALL)
 }
 
-/// What the runs of lines of a block read with the models of their scripts: their text, the sum
-/// of their words' confidences and the count of their words, and the models of the runs in
-/// scripts other than the page's.
+/// What the runs of lines of a block read with the models of their scripts: their text, their
+/// paragraphs, placed on the page, the sum of their words' confidences and the count of their
+/// words, and the models of the runs in scripts other than the page's.
 struct RereadBlock {
     text: String,
+    paragraphs: Vec<Paragraph>,
     confidence_sum: i64,
     words: usize,
     models: Vec<String>,
@@ -1640,6 +1752,7 @@ fn with_blocks_reread(mut read: Attempt, reread: Vec<Option<RereadBlock>>) -> At
                     }
                 }
                 block.text = again.text;
+                block.paragraphs = again.paragraphs;
             }
             None => {
                 let kept = word_count(&block.text);
@@ -1648,16 +1761,16 @@ fn with_blocks_reread(mut read: Attempt, reread: Vec<Option<RereadBlock>>) -> At
             }
         }
     }
-    let text: String = reading
+    reading.text = reading
         .blocks
         .iter()
         .map(|block| block.text.as_str())
         .collect();
-    reading.text = corrected(&text);
     reading.confidence = match words {
         0 => 0,
         words => (confidence_sum / words as i64) as i32,
     };
+    read.reading = read.reading.map(corrected_reading);
     read
 }
 
@@ -1709,14 +1822,19 @@ fn fragments(lines: &[Range<usize>]) -> Vec<bool> {
     lines.iter().map(|line| 2 * line.len() < median).collect()
 }
 
-/// The part of an image an area covers, within the image: none when it covers none of it.
-fn cropped(image: &GrayImage, area: Area) -> Option<GrayImage> {
+/// The part of an image an area covers, within the image, and where its top left corner lies on
+/// the image: none when it covers none of it.
+fn cropped(image: &GrayImage, area: Area) -> Option<(GrayImage, (i32, i32))> {
     let left = area.left.clamp(0, image.width() as i32) as u32;
     let top = area.top.clamp(0, image.height() as i32) as u32;
     let right = area.right.clamp(0, image.width() as i32) as u32;
     let bottom = area.bottom.clamp(0, image.height() as i32) as u32;
-    (left < right && top < bottom)
-        .then(|| image::imageops::crop_imm(image, left, top, right - left, bottom - top).to_image())
+    (left < right && top < bottom).then(|| {
+        (
+            image::imageops::crop_imm(image, left, top, right - left, bottom - top).to_image(),
+            (left as i32, top as i32),
+        )
+    })
 }
 
 /// The pixels of some rows of a grey image, as tesseract reads them.
@@ -1928,7 +2046,7 @@ fn finish(
         script,
         exif_orientation: oriented.exif_orientation,
         decoded: true,
-        flattened: oriented.flattened,
+        flattening: oriented.flattening,
         unwarped: false,
         inverted: unscaled.inverted,
         inverted_regions: unscaled.inverted_regions,
@@ -1979,6 +2097,7 @@ mod tests {
                 text: text.to_owned(),
                 confidence,
                 blocks: Vec::new(),
+                extent: (1, 1),
             },
         )
     }
@@ -2051,7 +2170,7 @@ mod tests {
         let oriented = Oriented {
             image: Upright::AsItIs,
             exif_orientation: None,
-            flattened: false,
+            flattening: None,
             unscaled: Default::default(),
         };
         let prepared = finish(
@@ -2159,7 +2278,7 @@ mod tests {
             let oriented = Oriented {
                 image: Upright::AsItIs,
                 exif_orientation: None,
-                flattened: false,
+                flattening: None,
                 unscaled: Default::default(),
             };
             for (script, quarter_turns) in readings {
@@ -2416,8 +2535,10 @@ mod tests {
                 right: 1,
                 bottom: 1,
             },
+            kind: crate::ocr::tesseract::TextKind::Flowing,
             text: text.to_owned(),
             confidence,
+            paragraphs: Vec::new(),
         };
         let blocks = [
             block("one two three", 90),

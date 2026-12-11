@@ -82,6 +82,34 @@ impl Orientation {
         matches!(self.0, 5..=8)
     }
 
+    /// The point of an image of `width` by `height` pixels that a point of the image oriented
+    /// so lies at, both by the edges of their pixels.
+    pub(crate) fn source_point(
+        self,
+        (x, y): (f64, f64),
+        (width, height): (u32, u32),
+    ) -> (f64, f64) {
+        let (width, height) = (f64::from(width), f64::from(height));
+        match self.0 {
+            5..=8 => {
+                let across = matches!(self.0, 6 | 7);
+                let down = matches!(self.0, 7 | 8);
+                (
+                    if down { width - y } else { y },
+                    if across { height - x } else { x },
+                )
+            }
+            value => {
+                let across = matches!(value, 2 | 3);
+                let down = matches!(value, 3 | 4);
+                (
+                    if across { width - x } else { x },
+                    if down { height - y } else { y },
+                )
+            }
+        }
+    }
+
     /// The orientation that turns an image clockwise by quarter turns, when it turns it at all.
     pub(crate) fn clockwise(quarter_turns: u8) -> Option<Self> {
         match quarter_turns % 4 {
@@ -466,10 +494,14 @@ fn percentile(histogram: &[u64; 256], count: u64, share: f64) -> u32 {
 /// edge's.
 pub(crate) fn scale(image: &Bitmap, factor: f64) -> GrayImage {
     let image = image.gray();
-    let (width, height) = image.dimensions();
-    let scaled_width = ((f64::from(width) * factor).round() as u32).max(1);
-    let scaled_height = ((f64::from(height) * factor).round() as u32).max(1);
+    let (scaled_width, scaled_height) = scaled_dimensions(image.dimensions(), factor);
     resized(&image, scaled_width, scaled_height)
+}
+
+/// The width and height of an image of `width` by `height` pixels scaled by `factor`.
+pub(crate) fn scaled_dimensions((width, height): (u32, u32), factor: f64) -> (u32, u32) {
+    let side = |side: u32| ((f64::from(side) * factor).round() as u32).max(1);
+    (side(width), side(height))
 }
 
 pub(crate) fn resized(image: &GrayImage, scaled_width: u32, scaled_height: u32) -> GrayImage {

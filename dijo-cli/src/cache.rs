@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
-use dijo_core::Metadata;
+use dijo_core::{Metadata, OcrOutputType};
 
 use crate::cli::{CacheArgs, Embedded, Ocr};
 use crate::render::{self, Outcome, RenderOptions};
@@ -21,6 +21,7 @@ pub struct OutputSettings<'a> {
     pub render: RenderOptions,
     pub ocr: Ocr,
     pub ocr_lang: Option<&'a str>,
+    pub ocr_output: OcrOutputType,
     /// Whether the output holds the text of embedded documents, or each embedded document is
     /// an entry of its own.
     pub embedded: Embedded,
@@ -31,8 +32,8 @@ impl OutputSettings<'_> {
     /// has to be stable within one build.
     fn key(&self) -> String {
         format!(
-            "{:?}\0{:?}\0{:?}\0{:?}",
-            self.render, self.ocr, self.ocr_lang, self.embedded
+            "{:?}\0{:?}\0{:?}\0{:?}\0{:?}",
+            self.render, self.ocr, self.ocr_lang, self.ocr_output, self.embedded
         )
     }
 }

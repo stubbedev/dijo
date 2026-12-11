@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use dijo_core::Password;
+use dijo_core::{OcrOutputType, Password};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc as async_mpsc, oneshot};
 
@@ -57,6 +57,7 @@ struct WireExtract {
     render: RenderOptions,
     ocr: Ocr,
     ocr_lang: Option<String>,
+    ocr_output: OcrOutputType,
     passwords: Vec<String>,
 }
 
@@ -71,6 +72,7 @@ impl WireExtract {
             render: request.render,
             ocr: request.ocr,
             ocr_lang: request.ocr_lang.clone(),
+            ocr_output: request.ocr_output,
             passwords: request
                 .passwords
                 .iter()
@@ -87,6 +89,7 @@ impl WireExtract {
             render: self.render,
             ocr: self.ocr,
             ocr_lang: self.ocr_lang,
+            ocr_output: self.ocr_output,
             passwords: self.passwords.into_iter().map(Password::new).collect(),
         }
     }

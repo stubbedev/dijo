@@ -2,7 +2,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use dijo_core::Password;
+use dijo_core::{OcrOutputType, Password};
 use serde::{Deserialize, Serialize};
 
 use super::tika::output as tika;
@@ -23,6 +23,7 @@ pub struct ExtractRequest {
     pub render: RenderOptions,
     pub ocr: Ocr,
     pub ocr_lang: Option<String>,
+    pub ocr_output: OcrOutputType,
     pub passwords: Vec<Password>,
 }
 
@@ -199,6 +200,7 @@ fn extract(
         request.render,
         request.ocr,
         request.ocr_lang.as_deref(),
+        request.ocr_output,
         request.passwords.clone(),
         request
             .deadline
@@ -208,6 +210,7 @@ fn extract(
         render: request.render,
         ocr: request.ocr,
         ocr_lang: request.ocr_lang.as_deref(),
+        ocr_output: request.ocr_output,
         embedded: request.embedded,
     };
     let cache = cache.filter(|_| request.passwords.is_empty());

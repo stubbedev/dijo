@@ -7,7 +7,8 @@
 use dijo_base::*;
 
 pub use dijo_base::config::{
-    OfficeParserConfig, Password, PdfOcrStrategy, PdfParserConfig, TesseractOcrConfig,
+    OcrOutputType, OfficeParserConfig, Password, PdfOcrStrategy, PdfParserConfig,
+    TesseractOcrConfig,
 };
 pub use dijo_base::embedded::{EmbeddedSpool, SpooledEmbedded};
 pub use dijo_base::errors::{Error, ExtractResult, Unsupported};

@@ -32,15 +32,40 @@ const MAX_LONG_S: usize = 4;
 
 /// The text, corrected.
 pub(crate) fn corrected(text: &str) -> String {
-    long_s_as_s(&lithuanian_into(&greek_mu(&romanian_commas(text))))
+    Corrections::of(text).apply(text)
+}
+
+/// The corrections a text needs, decided by all of it, to make to it and to each of its words
+/// alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Corrections {
+    /// Whether it holds an ă, and is Romanian.
+    romanian: bool,
+    /// Whether it holds both ė and ų, and is Lithuanian.
+    lithuanian: bool,
+}
+
+impl Corrections {
+    pub(crate) fn of(text: &str) -> Self {
+        Self {
+            romanian: text.contains(['ă', 'Ă']),
+            lithuanian: text.contains('ė') && text.contains('ų'),
+        }
+    }
+
+    /// `text`, a text these corrections were decided by or a word of it, corrected.
+    pub(crate) fn apply(self, text: &str) -> String {
+        let text = greek_mu(&romanian_commas(text, self.romanian));
+        long_s_as_s(&lithuanian_into(&text, self.lithuanian))
+    }
 }
 
 fn long_s_as_s(text: &str) -> String {
     text.replace(LONG_S, "s")
 }
 
-fn romanian_commas(text: &str) -> String {
-    if !text.contains(['ă', 'Ă']) {
+fn romanian_commas(text: &str, romanian: bool) -> String {
+    if !romanian {
         return text.to_owned();
     }
     text.chars()
@@ -77,8 +102,8 @@ fn greek_mu(text: &str) -> String {
         .collect()
 }
 
-fn lithuanian_into(text: &str) -> String {
-    if !text.contains('ė') || !text.contains('ų') {
+fn lithuanian_into(text: &str, lithuanian: bool) -> String {
+    if !lithuanian {
         return text.to_owned();
     }
     let characters: Vec<char> = text.chars().collect();
@@ -102,17 +127,31 @@ fn lithuanian_into(text: &str) -> String {
 
 /// The text with each word that `is_word` holds only with some of its f read as long s written
 /// with s, the fewest such f first and only when one word results, if at least
-/// [`MIN_LONG_S_WORDS`] words are; else the text as it is.
-pub(crate) fn with_long_s(text: &str, is_word: &dyn Fn(&str) -> bool) -> String {
-    let restored: Vec<(Range<usize>, String)> = word_ranges(text)
+/// [`MIN_LONG_S_WORDS`] words are, and the page is taken for early modern print; else none.
+pub(crate) fn long_s_restored(text: &str, is_word: &dyn Fn(&str) -> bool) -> Option<String> {
+    let restored = restorable(text, is_word);
+    (restored.len() >= MIN_LONG_S_WORDS).then(|| replaced(text, restored))
+}
+
+/// A word, or any text, of a page taken for early modern print with each of its words that
+/// `is_word` holds only with some of its f read as long s written with s, as
+/// [`long_s_restored`] writes them.
+pub(crate) fn every_long_s_restored(text: &str, is_word: &dyn Fn(&str) -> bool) -> String {
+    replaced(text, restorable(text, is_word))
+}
+
+/// The words of a text that read as words with some of their f read as s, where they lie in it.
+fn restorable(text: &str, is_word: &dyn Fn(&str) -> bool) -> Vec<(Range<usize>, String)> {
+    word_ranges(text)
         .filter_map(|range| long_s_word(&text[range.clone()], is_word).map(|word| (range, word)))
-        .collect();
-    if restored.len() < MIN_LONG_S_WORDS {
-        return text.to_owned();
-    }
+        .collect()
+}
+
+/// The text with the words where they lie in it put in their place.
+fn replaced(text: &str, words: Vec<(Range<usize>, String)>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
-    for (range, word) in restored {
+    for (range, word) in words {
         out.push_str(&text[copied..range.start]);
         out.push_str(&word);
         copied = range.end;
@@ -213,21 +252,31 @@ mod tests {
     #[test]
     fn early_modern_print_has_its_long_s_restored() {
         assert_eq!(
-            with_long_s("En fu cafa, efta es nueftra; Famofo fueGo.", &spanish),
-            "En su casa, esta es nueftra; Famoso fueGo."
+            long_s_restored("En fu cafa, efta es nueftra; Famofo fueGo.", &spanish).as_deref(),
+            Some("En su casa, esta es nueftra; Famoso fueGo.")
         );
         assert_eq!(
-            with_long_s("cafa efte nueftro foffiego", &spanish),
-            "casa este nuestro sossiego"
+            long_s_restored("cafa efte nueftro foffiego", &spanish).as_deref(),
+            Some("casa este nuestro sossiego")
         );
+        assert_eq!(every_long_s_restored("cafa,", &spanish), "casa,");
     }
 
     #[test]
     fn a_page_with_few_such_words_is_left_as_read() {
-        assert_eq!(
-            with_long_s("La cafa y el fuego.", &spanish),
-            "La cafa y el fuego."
-        );
+        assert_eq!(long_s_restored("La cafa y el fuego.", &spanish), None);
+    }
+
+    #[test]
+    fn corrects_each_word_as_the_text_it_is_a_word_of() {
+        let text = "ėjo j namus ų ţară";
+        let corrections = Corrections::of(text);
+        let words: Vec<String> = text
+            .split(' ')
+            .map(|word| corrections.apply(word))
+            .collect();
+        assert_eq!(words.join(" "), corrected(text));
+        assert_eq!(Corrections::of("j").apply("j"), "j");
     }
 
     #[test]

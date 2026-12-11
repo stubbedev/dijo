@@ -27,8 +27,9 @@ pub(crate) struct Point {
     pub(crate) y: f64,
 }
 
-/// The page made flat, in grey, or none when the image has no page to flatten.
-pub(crate) fn flatten(image: &Bitmap) -> Option<GrayImage> {
+/// The page made flat, in grey, with the quadrilateral of the image it was mapped from, or none
+/// when the image has no page to flatten.
+pub(crate) fn flatten(image: &Bitmap) -> Option<(GrayImage, Quad)> {
     let (image_width, image_height) = image.dimensions();
     let scale = 1.0_f64.min(f64::from(ANALYSIS_SIZE) / f64::from(image_width.max(image_height)));
     let width = ((f64::from(image_width) * scale).round() as u32).max(1);
@@ -56,7 +57,8 @@ pub(crate) fn flatten(image: &Bitmap) -> Option<GrayImage> {
         corner.x /= scale;
         corner.y /= scale;
     }
-    Some(warp(&image.gray(), &corners))
+    let page = Quad::of(corners);
+    Some((page.warp(&image.gray()), page))
 }
 
 /// The corners of the largest 4-connected bright region, top left, top right, bottom right and
@@ -222,24 +224,66 @@ fn level(gray: &GrayImage, x: f64, y: f64) -> Option<u8> {
 /// The quadrilateral of `image` within `corners`, top left, top right, bottom right and bottom
 /// left, mapped onto an upright rectangle as wide as its longer side across and as tall as its
 /// longer side down.
-pub(crate) fn warp(image: &GrayImage, corners: &[Point; 4]) -> GrayImage {
-    let out_width = distance(corners[0], corners[1])
-        .max(distance(corners[3], corners[2]))
-        .round()
-        .max(1.0) as u32;
-    let out_height = distance(corners[0], corners[3])
-        .max(distance(corners[1], corners[2]))
-        .round()
-        .max(1.0) as u32;
-    let mapping = square_to_quad(corners);
-    GrayImage::from_fn(out_width, out_height, |u, v| {
-        let s = (f64::from(u) + 0.5) / f64::from(out_width);
-        let t = (f64::from(v) + 0.5) / f64::from(out_height);
-        let w = mapping[6] * s + mapping[7] * t + 1.0;
-        let x = (mapping[0] * s + mapping[1] * t + mapping[2]) / w - 0.5;
-        let y = (mapping[3] * s + mapping[4] * t + mapping[5]) / w - 0.5;
-        image::Luma([sample(image, x, y)])
-    })
+/// A quadrilateral of an image, by its corners, top left, top right, bottom right and bottom left,
+/// mapped onto an upright rectangle as long and as high as its longer sides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Quad {
+    corners: [Point; 4],
+    width: u32,
+    height: u32,
+}
+
+impl Quad {
+    pub(crate) fn of(corners: [Point; 4]) -> Self {
+        let side = |a: usize, b: usize, c: usize, d: usize| {
+            distance(corners[a], corners[b])
+                .max(distance(corners[c], corners[d]))
+                .round()
+                .max(1.0) as u32
+        };
+        Self {
+            corners,
+            width: side(0, 1, 3, 2),
+            height: side(0, 3, 1, 2),
+        }
+    }
+
+    /// The width and height of the rectangle it maps onto.
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The quadrilateral of `image` mapped onto its rectangle.
+    pub(crate) fn warp(&self, image: &GrayImage) -> GrayImage {
+        let mapping = square_to_quad(&self.corners);
+        GrayImage::from_fn(self.width, self.height, |u, v| {
+            let (x, y) = mapped(
+                &mapping,
+                (f64::from(u) + 0.5) / f64::from(self.width),
+                (f64::from(v) + 0.5) / f64::from(self.height),
+            );
+            image::Luma([sample(image, x - 0.5, y - 0.5)])
+        })
+    }
+
+    /// The point of the image that a point of the rectangle it maps onto, both by the edges of
+    /// their pixels, is mapped from.
+    pub(crate) fn source_point(&self, x: f64, y: f64) -> (f64, f64) {
+        mapped(
+            &square_to_quad(&self.corners),
+            x / f64::from(self.width),
+            y / f64::from(self.height),
+        )
+    }
+}
+
+/// The point a projective mapping of the unit square maps `(s, t)` of the square to.
+fn mapped(mapping: &[f64; 8], s: f64, t: f64) -> (f64, f64) {
+    let w = mapping[6] * s + mapping[7] * t + 1.0;
+    (
+        (mapping[0] * s + mapping[1] * t + mapping[2]) / w,
+        (mapping[3] * s + mapping[4] * t + mapping[5]) / w,
+    )
 }
 
 fn distance(a: Point, b: Point) -> f64 {
@@ -309,10 +353,16 @@ mod tests {
             });
             Luma([if inside { 235 } else { 40 }])
         });
-        let flat = flatten(&Bitmap::Gray(photo)).expect("a page to flatten");
+        let (flat, page) = flatten(&Bitmap::Gray(photo)).expect("a page to flatten");
         let (width, height) = flat.dimensions();
+        assert_eq!(page.dimensions(), (width, height));
         assert!((525..=540).contains(&width), "{width}");
         assert!((635..=650).contains(&height), "{height}");
         assert_eq!(flat.get_pixel(width / 2, height / 2).0[0], 235);
+        let (x, y) = page.source_point(f64::from(width), f64::from(height));
+        assert!(
+            (x - 620.0).abs() < 15.0 && (y - 740.0).abs() < 15.0,
+            "{x} {y}"
+        );
     }
 }

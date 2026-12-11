@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use dijo_core::{Extractor, Metadata, Password, ProcessSettings};
+use dijo_core::{Extractor, Metadata, OcrOutputType, Password, ProcessSettings};
 
 use cache::{Cache, OutputSettings};
 use cli::{Cli, Command, Embedded, ExtractArgs, Format, InputArgs, Isolation, ServeArgs};
@@ -199,6 +199,7 @@ fn output_settings(args: &ExtractArgs) -> OutputSettings<'_> {
         render: render_options(args),
         ocr: args.ocr,
         ocr_lang: args.ocr_lang.as_deref(),
+        ocr_output: OcrOutputType::Txt,
         embedded: args.embedded,
     }
 }
@@ -387,6 +388,7 @@ fn prepare(
         render_options(args),
         args.ocr,
         args.ocr_lang.as_deref(),
+        OcrOutputType::Txt,
         passwords.iter().map(Password::new).collect(),
         args.timeout.map(Duration::from_secs),
     );

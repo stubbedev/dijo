@@ -66,7 +66,8 @@ impl Affine {
         (forward, inverse)
     }
 
-    fn apply(&self, x: f64, y: f64) -> (f64, f64) {
+    /// The point the transform maps `(x, y)` to.
+    pub(crate) fn apply(&self, x: f64, y: f64) -> (f64, f64) {
         (
             self.m00 * x + self.m01 * y + self.m02,
             self.m10 * x + self.m11 * y + self.m12,

@@ -630,6 +630,103 @@ fn tika_config_endpoints_answer_kontainers_requests() {
     assert!(configured_xml.text().contains("<html"));
 }
 
+/// The words of the `ocrx_word` elements of hOCR, each with the confidence in its title.
+fn hocr_words(html: &str) -> Vec<(String, i64)> {
+    html.split(r#"<span class="ocrx_word""#)
+        .skip(1)
+        .map(|element| {
+            let title = element
+                .split_once(r#"title=""#)
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map(|(title, _)| title)
+                .unwrap_or_else(|| panic!("a word without a title: {element}"));
+            let confidence = title
+                .split("; ")
+                .find_map(|property| property.strip_prefix("x_wconf "))
+                .and_then(|confidence| confidence.parse().ok())
+                .unwrap_or_else(|| panic!("a word without x_wconf: {title}"));
+            let text = element
+                .split_once('>')
+                .and_then(|(_, rest)| rest.split_once("</span>"))
+                .map(|(text, _)| text.to_string())
+                .unwrap_or_else(|| panic!("a word without its end: {element}"));
+            (text, confidence)
+        })
+        .collect()
+}
+
+/// Kontainer OCRs images through `/tika/config/html` with tesseract's output type set to hOCR,
+/// and keeps the words of the `ocrx_word` elements confident enough by their `x_wconf` (#421).
+#[test]
+fn tika_config_html_writes_the_words_ocr_read_as_hocr_when_asked() {
+    let server = Server::start(&[]);
+    let answer = post_form(
+        &server,
+        "/tika/config/html",
+        &[],
+        &[
+            file_part("table-multi-row-column-cells.png", "image/png"),
+            config_part(
+                r#"{"tesseract-ocr-parser": {"outputType": "HOCR", "language": "dan+eng"},
+                    "timeout-limits": {"totalTaskTimeoutMillis": 120000, "progressTimeoutMillis": 120000}}"#,
+            ),
+        ],
+    );
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let html = answer.text();
+    for class in ["ocr_page", "ocr_carea", "ocr_par"] {
+        assert!(
+            html.contains(&format!(r#"class="{class}""#)),
+            "{class}: {html}"
+        );
+    }
+    let words = hocr_words(&html);
+    assert!(
+        words
+            .iter()
+            .all(|(_, confidence)| (0..=100).contains(confidence)),
+        "{words:?}"
+    );
+    let confident: Vec<&str> = words
+        .iter()
+        .filter(|(_, confidence)| *confidence >= 60)
+        .map(|(text, _)| text.as_str())
+        .collect();
+    for word in ["Participants", "Dexterity", "Mobility"] {
+        assert!(confident.contains(&word), "{word}: {words:?}");
+    }
+}
+
+/// Without tesseract's output type, or with `TXT`, what OCR read is written as text (#421).
+#[test]
+fn tika_config_html_writes_ocr_text_without_the_hocr_output_type() {
+    let server = Server::start(&[]);
+    let html = |tesseract: &str| {
+        let answer = post_form(
+            &server,
+            "/tika/config/html",
+            &[],
+            &[
+                file_part("table-multi-row-column-cells.png", "image/png"),
+                config_part(&format!(r#"{{"tesseract-ocr-parser": {tesseract}}}"#)),
+            ],
+        );
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        answer.text()
+    };
+    let unspecified = html(r#"{"language": "dan+eng"}"#);
+    assert!(
+        unspecified.contains(r#"<div class="ocr">"#),
+        "{unspecified}"
+    );
+    assert!(unspecified.contains("Dexterity"), "{unspecified}");
+    assert!(!unspecified.contains("ocrx_word"), "{unspecified}");
+    assert_eq!(
+        html(r#"{"language": "dan+eng", "outputType": "TXT"}"#),
+        unspecified
+    );
+}
+
 #[test]
 fn tika_config_endpoints_refuse_what_they_cannot_honour() {
     let server = Server::start(&[]);
@@ -683,6 +780,20 @@ fn tika_config_endpoints_refuse_what_they_cannot_honour() {
         )
         .0,
         400
+    );
+    assert_eq!(
+        refused(
+            "/tika/config/html",
+            &[],
+            &[
+                document(),
+                config_part(r#"{"tesseract-ocr-parser": {"outputType": "ALTO"}}"#)
+            ]
+        ),
+        (
+            400,
+            "The outputType ALTO of tesseract-ocr-parser is not one of TXT, HOCR".to_string()
+        )
     );
     assert_eq!(
         refused("/tika/config/text", &[], &[config_part("{}")]),

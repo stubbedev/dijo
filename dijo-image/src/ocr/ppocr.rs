@@ -6,9 +6,11 @@ use rten::{Model, ModelOptions};
 use rten_tensor::prelude::*;
 use rten_tensor::NdTensor;
 
-use super::flatten::{warp, Point};
+use super::flatten::{Point, Quad};
 use super::prepare::resized;
-use super::tesseract::{Area, OcrError, Reading};
+use super::tesseract::{
+    Area, Block, Line as TextLine, OcrError, Paragraph, Reading, TextKind, Word,
+};
 use crate::unicode::{is_letter, is_mark};
 use crate::{bundle, memory};
 
@@ -99,7 +101,7 @@ impl Line {
     /// The line cut out of an image: its area, or its rectangle turned upright.
     fn cropped(&self, image: &GrayImage) -> GrayImage {
         match &self.slant {
-            Some(corners) => warp(image, corners),
+            Some(corners) => Quad::of(*corners).warp(image),
             None => crop(image, self.area),
         }
     }
@@ -286,18 +288,26 @@ impl PpOcr {
         let (mut characters, mut confident) = (0f32, 0f32);
         for line in &lines.lines {
             let cropped = line.cropped(image);
-            let cropped = match lines.vertical && upright(&line.area) {
+            let turned = lines.vertical && upright(&line.area);
+            let cropped = match turned {
                 true => image::imageops::rotate270(&cropped),
                 false => cropped,
             };
-            let glyphs = reader.read(&cropped, model)?;
+            let (glyphs, step_length) = reader.read(&cropped, model)?;
             let text = spelled(&glyphs, &reader.labels);
             let confidence = confidence(&glyphs);
             let length = text.chars().count() as f32;
             characters += length;
             confident += length * confidence;
             if confidence >= MIN_LINE_CONFIDENCE && !text.trim().is_empty() {
-                read.push((line.area, glyphs));
+                read.push(ReadLine {
+                    line: *line,
+                    turned,
+                    glyphs,
+                    step_length,
+                    length: cropped.width(),
+                    confidence,
+                });
             }
         }
         let confidence = match characters > 0.0 {
@@ -310,6 +320,7 @@ impl PpOcr {
             blocks: blocks.to_vec(),
             vertical: lines.vertical,
             confidence,
+            extent: image.dimensions(),
         })
     }
 
@@ -350,7 +361,9 @@ impl PpOcr {
 }
 
 impl LineReader {
-    fn read(&self, line: &GrayImage, model: LineModel) -> Result<Vec<Glyph>, OcrError> {
+    /// The characters read in a line, and how long a step of the recognizer's output is along
+    /// the line, in its pixels.
+    fn read(&self, line: &GrayImage, model: LineModel) -> Result<(Vec<Glyph>, f64), OcrError> {
         let (width, height) = line.dimensions();
         let scaled_width =
             ((f64::from(width) * f64::from(LINE_HEIGHT) / f64::from(height)).ceil() as u32).max(1);
@@ -388,7 +401,9 @@ impl LineReader {
             ));
         }
         let scores = probabilities.to_vec();
-        Ok(decoded(&scores[..steps * classes], classes))
+        let step_length =
+            input_width as f64 / steps.max(1) as f64 * f64::from(width) / f64::from(scaled_width);
+        Ok((decoded(&scores[..steps * classes], classes), step_length))
     }
 }
 
@@ -422,10 +437,80 @@ fn label(item: &str) -> Option<String> {
 /// unsure of one, the likeliest other label, for a word list to choose between.
 pub(crate) struct Reread<'r> {
     labels: &'r [String],
-    lines: Vec<(Area, Vec<Glyph>)>,
+    lines: Vec<ReadLine>,
     blocks: Vec<Area>,
     vertical: bool,
     confidence: i32,
+    /// The width and height of the image read.
+    extent: (u32, u32),
+}
+
+/// A line a recognizer read: the line, whether it was read turned a quarter counter-clockwise,
+/// the characters read in it, how long a step of the recognizer's output is along it as it was
+/// read and how long it is so, in its pixels, and the mean score of its characters.
+struct ReadLine {
+    line: Line,
+    turned: bool,
+    glyphs: Vec<Glyph>,
+    step_length: f64,
+    length: u32,
+    confidence: f32,
+}
+
+impl ReadLine {
+    /// The words of the line, each the characters between characters of whitespace, spelled by
+    /// `spell`: where on the image the steps of the output it was read in lie, and the score of
+    /// the line from 0 to 100.
+    fn words(&self, labels: &[String], spell: &impl Fn(&[Glyph]) -> String) -> Vec<Word> {
+        let confidence = (self.confidence * 100.0).round() as i32;
+        self.glyphs
+            .split(|glyph| labels[glyph.label].trim().is_empty())
+            .filter_map(|glyphs| {
+                let (first, last) = (glyphs.first()?, glyphs.last()?);
+                Some(Word {
+                    text: spell(glyphs),
+                    area: self.area_along(first.step, last.step + 1),
+                    confidence,
+                })
+            })
+            .collect()
+    }
+
+    /// The area of the image the steps `from` up to `to` of the output lie in.
+    fn area_along(&self, from: usize, to: usize) -> Area {
+        let length = f64::from(self.length);
+        let along = |step: usize| (step as f64 * self.step_length).min(length);
+        let (start, end) = (along(from), along(to));
+        let area = self.line.area;
+        if let Some(corners) = self.line.slant {
+            let quad = Quad::of(corners);
+            let (_, height) = quad.dimensions();
+            let points = [(start, 0), (end, 0), (start, height), (end, height)]
+                .map(|(x, y)| quad.source_point(x, f64::from(y)));
+            let least = |values: [f64; 4]| values.into_iter().fold(f64::MAX, f64::min);
+            let most = |values: [f64; 4]| values.into_iter().fold(f64::MIN, f64::max);
+            let (xs, ys) = (points.map(|(x, _)| x), points.map(|(_, y)| y));
+            return Area {
+                left: least(xs).floor() as i32,
+                top: least(ys).floor() as i32,
+                right: most(xs).ceil() as i32,
+                bottom: most(ys).ceil() as i32,
+            };
+        }
+        let (start, end) = (start.floor() as i32, end.ceil() as i32);
+        match self.turned {
+            true => Area {
+                top: area.top + start,
+                bottom: area.top + end,
+                ..area
+            },
+            false => Area {
+                left: area.left + start,
+                right: area.left + end,
+                ..area
+            },
+        }
+    }
 }
 
 impl Reread<'_> {
@@ -441,18 +526,26 @@ impl Reread<'_> {
     }
 
     fn reading_by(&self, spell: impl Fn(&[Glyph]) -> String) -> Reading {
-        let texts: Vec<String> = self.lines.iter().map(|(_, glyphs)| spell(glyphs)).collect();
-        let text = match self.vertical {
-            true => in_columns(texts.iter().map(|text| text.trim())),
-            false => {
-                let areas: Vec<Area> = self.lines.iter().map(|&(area, _)| area).collect();
-                in_blocks(&areas, &self.blocks, |index| texts[index].trim())
-            }
+        let read: Vec<(String, Vec<Word>)> = self
+            .lines
+            .iter()
+            .map(|line| {
+                (
+                    spell(&line.glyphs).trim().to_owned(),
+                    line.words(self.labels, &spell),
+                )
+            })
+            .collect();
+        let areas: Vec<Area> = self.lines.iter().map(|line| line.line.area).collect();
+        let blocks = match self.vertical {
+            true => in_columns(&areas, read, self.confidence),
+            false => in_blocks(&areas, &self.blocks, read, self.confidence),
         };
         Reading {
-            text,
+            text: blocks.iter().map(|block| block.text.as_str()).collect(),
             confidence: self.confidence,
-            blocks: Vec::new(),
+            blocks,
+            extent: self.extent,
         }
     }
 }
@@ -464,12 +557,14 @@ struct Glyph {
     label: usize,
     score: f32,
     other: Option<(usize, f32)>,
+    /// The first step of the output it was read in.
+    step: usize,
 }
 
 fn decoded(scores: &[f32], classes: usize) -> Vec<Glyph> {
     let mut glyphs: Vec<Glyph> = Vec::new();
     let mut previous = 0;
-    for step in scores.chunks_exact(classes) {
+    for (at, step) in scores.chunks_exact(classes).enumerate() {
         let (best, &score) = step
             .iter()
             .enumerate()
@@ -480,6 +575,7 @@ fn decoded(scores: &[f32], classes: usize) -> Vec<Glyph> {
                 label: best,
                 score,
                 other: None,
+                step: at,
             });
         }
         previous = best;
@@ -761,31 +857,88 @@ fn crop(image: &GrayImage, area: Area) -> GrayImage {
     .to_image()
 }
 
-/// The text of lines read across a page, in the [`ordered`] groups of the blocks they lie in and
-/// then by rows: the lines of a row joined by spaces, its rows by line breaks, and each group
-/// ended by an empty line.
-fn in_blocks<'t>(lines: &[Area], blocks: &[Area], text: impl Fn(usize) -> &'t str) -> String {
+/// The blocks of lines read across a page, of their areas and their text and words, in the
+/// [`ordered`] groups of the blocks they lie in and then by rows: each row a line, the lines of a
+/// row joined by spaces in its text, its rows by line breaks, and each group's text ended by an
+/// empty line, each as confident as the reading.
+fn in_blocks(
+    lines: &[Area],
+    blocks: &[Area],
+    read: Vec<(String, Vec<Word>)>,
+    confidence: i32,
+) -> Vec<Block> {
+    let mut read: Vec<Option<(String, Vec<Word>)>> = read.into_iter().map(Some).collect();
     ordered(lines, blocks)
         .into_iter()
-        .map(|block| {
-            block
+        .map(|group| {
+            let mut texts = Vec::with_capacity(group.len());
+            let rows: Vec<TextLine> = group
                 .into_iter()
-                .map(|row| row.into_iter().map(&text).collect::<Vec<_>>().join(" "))
-                .collect::<Vec<_>>()
-                .join("\n")
+                .map(|row| {
+                    let mut text = Vec::with_capacity(row.len());
+                    let mut words = Vec::new();
+                    for &index in &row {
+                        let (line_text, line_words) =
+                            read[index].take().expect("a line is in one row");
+                        text.push(line_text);
+                        words.extend(line_words);
+                    }
+                    texts.push(text.join(" "));
+                    TextLine {
+                        area: bounding(row.iter().map(|&index| lines[index])),
+                        words,
+                    }
+                })
+                .collect();
+            block_of(texts.join("\n") + "\n\n", rows, confidence)
         })
-        .map(|block| block + "\n\n")
         .collect()
 }
 
-/// The text of the columns of a page, in the order they are read: each on a line of its own, and
-/// the page ended by an empty line.
-fn in_columns<'t>(columns: impl Iterator<Item = &'t str>) -> String {
-    let mut text: String = columns.flat_map(|column| [column, "\n"]).collect();
-    if !text.is_empty() {
-        text.push('\n');
+/// The block of the columns of a page, of their areas and their text and words, in the order they
+/// are read: each a line, its text on a line of its own, and the page ended by an empty line.
+/// None when it has no columns; else as confident as the reading.
+fn in_columns(columns: &[Area], read: Vec<(String, Vec<Word>)>, confidence: i32) -> Vec<Block> {
+    if read.is_empty() {
+        return Vec::new();
     }
-    text
+    let mut text: String = read
+        .iter()
+        .flat_map(|(text, _)| [text.as_str(), "\n"])
+        .collect();
+    text.push('\n');
+    let lines = columns
+        .iter()
+        .zip(read)
+        .map(|(&area, (_, words))| TextLine { area, words })
+        .collect();
+    vec![block_of(text, lines, confidence)]
+}
+
+/// A block of running text of one paragraph of `lines`, at least one, with its `text` and
+/// `confidence`.
+fn block_of(text: String, lines: Vec<TextLine>, confidence: i32) -> Block {
+    let area = bounding(lines.iter().map(|line| line.area));
+    Block {
+        area,
+        kind: TextKind::Flowing,
+        text,
+        confidence,
+        paragraphs: vec![Paragraph { area, lines }],
+    }
+}
+
+/// The area that bounds `areas`, at least one.
+fn bounding(areas: impl IntoIterator<Item = Area>) -> Area {
+    areas
+        .into_iter()
+        .reduce(|bound, area| Area {
+            left: bound.left.min(area.left),
+            top: bound.top.min(area.top),
+            right: bound.right.max(area.right),
+            bottom: bound.bottom.max(area.bottom),
+        })
+        .expect("lines to bound")
 }
 
 /// The columns lines running down a page form, as Chinese and Japanese set vertically do, in the
@@ -957,6 +1110,7 @@ mod tests {
             label,
             score,
             other,
+            step: 0,
         }
     }
 
@@ -1178,11 +1332,78 @@ mod tests {
 
     #[test]
     fn puts_each_column_on_a_line_of_its_own() {
+        let word = |text: &str, area: Area| Word {
+            text: text.to_owned(),
+            area,
+            confidence: 90,
+        };
+        let columns = [area(100, 0, 130, 300), area(50, 0, 80, 280)];
+        let read = vec![
+            (
+                "之に對して".to_owned(),
+                vec![word("之に對して", columns[0])],
+            ),
+            (
+                "と云ふかも".to_owned(),
+                vec![word("と云ふかも", columns[1])],
+            ),
+        ];
+        let blocks = in_columns(&columns, read, 90);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, "之に對して\nと云ふかも\n\n");
+        assert_eq!(blocks[0].area, area(50, 0, 130, 300));
+        let lines = &blocks[0].paragraphs[0].lines;
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].words[0].text, "と云ふかも");
+        assert!(in_columns(&[], Vec::new(), 0).is_empty());
+    }
+
+    #[test]
+    fn places_each_word_where_the_steps_it_was_read_in_lie() {
+        let labels: Vec<String> = ["", "a", "b", " "].map(str::to_owned).to_vec();
+        let at = |label: usize, step: usize| Glyph {
+            label,
+            score: 0.9,
+            other: None,
+            step,
+        };
+        let line = |turned: bool, slant: Option<[Point; 4]>| ReadLine {
+            line: Line {
+                area: area(100, 50, 300, 70),
+                slant,
+            },
+            turned,
+            glyphs: vec![at(1, 0), at(2, 2), at(3, 5), at(1, 8)],
+            step_length: 10.0,
+            length: 200,
+            confidence: 0.9,
+        };
+        let spell = |glyphs: &[Glyph]| spelled(glyphs, &labels);
+        let words = line(false, None).words(&labels, &spell);
         assert_eq!(
-            in_columns(["之に對して", "と云ふかも"].into_iter()),
-            "之に對して\nと云ふかも\n\n"
+            words
+                .iter()
+                .map(|word| (word.text.as_str(), word.area, word.confidence))
+                .collect::<Vec<_>>(),
+            [
+                ("ab", area(100, 50, 130, 70), 90),
+                ("a", area(180, 50, 190, 70), 90)
+            ]
         );
-        assert_eq!(in_columns(std::iter::empty()), "");
+        assert_eq!(
+            line(true, None).words(&labels, &spell)[0].area,
+            area(100, 50, 300, 80)
+        );
+        let upright = [
+            Point { x: 100.0, y: 50.0 },
+            Point { x: 300.0, y: 50.0 },
+            Point { x: 300.0, y: 70.0 },
+            Point { x: 100.0, y: 70.0 },
+        ];
+        assert_eq!(
+            line(false, Some(upright)).words(&labels, &spell)[1].area,
+            area(180, 50, 190, 70)
+        );
     }
 
     #[test]

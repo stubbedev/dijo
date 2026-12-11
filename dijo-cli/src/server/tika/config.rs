@@ -1,7 +1,8 @@
 //! The `config` part of tika-server's `/config` uploads: a parse context in Tika's JSON, of
-//! which dijo applies the content handler and the tesseract languages, and decides the rest by
-//! itself.
+//! which dijo applies the content handler and the tesseract languages and output type, and decides
+//! the rest by itself.
 
+use dijo_core::OcrOutputType;
 use serde_json::{Map, Value};
 
 use super::output::Handler;
@@ -10,6 +11,7 @@ const HANDLER_FACTORY: &str = "basic-content-handler-factory";
 const HANDLER_TYPE: &str = "type";
 const TESSERACT: &str = "tesseract-ocr-parser";
 const TESSERACT_LANGUAGE: &str = "language";
+const TESSERACT_OUTPUT_TYPE: &str = "outputType";
 /// The components whose settings tune when and how Tika OCRs a PDF or an image and when it
 /// gives up, which dijo decides by itself: it OCRs only the images and pages without usable
 /// text, and stops at `--timeout`.
@@ -20,6 +22,7 @@ const DECIDED_BY_DIJO: &[&str] = &["pdf-parser", "timeout-limits"];
 pub struct RequestConfig {
     pub handler: Option<Handler>,
     pub ocr_language: Option<String>,
+    pub ocr_output: OcrOutputType,
 }
 
 /// The configuration a `config` part holds, or why it is refused.
@@ -36,7 +39,10 @@ pub fn parse(json: &[u8]) -> Result<RequestConfig, String> {
         })?;
         match name.as_str() {
             HANDLER_FACTORY => config.handler = Some(handler(settings)?),
-            TESSERACT => config.ocr_language = ocr_language(settings)?,
+            TESSERACT => {
+                config.ocr_language = ocr_language(settings)?;
+                config.ocr_output = ocr_output(settings)?;
+            }
             name if DECIDED_BY_DIJO.contains(&name) => {}
             name => return Err(format!("The Tika config component {name} is not supported")),
         }
@@ -72,6 +78,22 @@ fn ocr_language(settings: &Map<String, Value>) -> Result<Option<String>, String>
         .transpose()
 }
 
+/// How `settings` ask tesseract's reading to be written, as text unless they name a type.
+fn ocr_output(settings: &Map<String, Value>) -> Result<OcrOutputType, String> {
+    let Some(value) = settings.get(TESSERACT_OUTPUT_TYPE) else {
+        return Ok(OcrOutputType::default());
+    };
+    let name = value
+        .as_str()
+        .ok_or_else(|| format!("The {TESSERACT_OUTPUT_TYPE} of {TESSERACT} is not a string"))?;
+    name.parse().map_err(|_| {
+        format!(
+            "The {TESSERACT_OUTPUT_TYPE} {name} of {TESSERACT} is not one of {}",
+            OcrOutputType::names().join(", ")
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +114,7 @@ mod tests {
             Ok(RequestConfig {
                 handler: None,
                 ocr_language: Some("eng+dan".to_string()),
+                ocr_output: OcrOutputType::Txt,
             })
         );
         assert_eq!(
@@ -103,6 +126,7 @@ mod tests {
             Ok(RequestConfig {
                 handler: None,
                 ocr_language: Some("dan".to_string()),
+                ocr_output: OcrOutputType::Txt,
             })
         );
     }
@@ -114,6 +138,7 @@ mod tests {
             Ok(RequestConfig {
                 handler: Some(Handler::Markdown),
                 ocr_language: None,
+                ocr_output: OcrOutputType::Txt,
             })
         );
         assert_eq!(
@@ -123,6 +148,31 @@ mod tests {
         );
         assert!(parse(br#"{"basic-content-handler-factory": {"type": "bogus"}}"#).is_err());
         assert!(parse(br#"{"basic-content-handler-factory": {"writeLimit": 5}}"#).is_err());
+    }
+
+    #[test]
+    fn the_ocr_output_type_is_named_as_tika_names_it() {
+        assert_eq!(
+            parse(
+                br#"{"tesseract-ocr-parser": {"outputType": "HOCR", "language": "dan+eng"},
+                     "timeout-limits": {"totalTaskTimeoutMillis": 120000, "progressTimeoutMillis": 120000}}"#
+            ),
+            Ok(RequestConfig {
+                handler: None,
+                ocr_language: Some("dan+eng".to_string()),
+                ocr_output: OcrOutputType::Hocr,
+            })
+        );
+        assert_eq!(
+            parse(br#"{"tesseract-ocr-parser": {"outputType": "txt"}}"#)
+                .map(|config| config.ocr_output),
+            Ok(OcrOutputType::Txt)
+        );
+        assert_eq!(
+            parse(br#"{"tesseract-ocr-parser": {"outputType": "ALTO"}}"#),
+            Err("The outputType ALTO of tesseract-ocr-parser is not one of TXT, HOCR".to_string())
+        );
+        assert!(parse(br#"{"tesseract-ocr-parser": {"outputType": 1}}"#).is_err());
     }
 
     #[test]

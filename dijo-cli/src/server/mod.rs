@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use clap::ValueEnum;
-use dijo_core::Password;
+use dijo_core::{OcrOutputType, Password};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Frame, Incoming};
@@ -382,6 +382,7 @@ fn default_extract_request(
         },
         ocr: Ocr::Auto,
         ocr_lang: None,
+        ocr_output: OcrOutputType::Txt,
         passwords: headers
             .get_all(password_header)
             .iter()
@@ -525,7 +526,8 @@ async fn tika(
         .map_err(|message| (400, message.to_string()))
         .and(answer)
         .and_then(|answer| {
-            let extract = tika_extract(headers, state, None).map_err(|message| (400, message))?;
+            let extract = tika_extract(headers, state, tika::config::RequestConfig::default())
+                .map_err(|message| (400, message))?;
             Ok(tika_task(answer, extract))
         });
     match task {
@@ -543,15 +545,15 @@ fn no_query(request: &Request<Incoming>) -> Result<(), &'static str> {
 }
 
 /// The extraction tika-server's headers ask for, with the tesseract languages a configuration
-/// names, which the request may not name twice.
+/// names, which the request may not name twice, and the output type it names.
 fn tika_extract(
     headers: &HeaderMap,
     state: &State,
-    configured_language: Option<String>,
+    config: tika::config::RequestConfig,
 ) -> Result<ExtractRequest, String> {
     let extract = default_extract_request(headers, state, tika::PASSWORD_HEADER)?;
     tika::check_headers(headers)?;
-    let ocr_lang = match (tika::ocr_language(headers)?, configured_language) {
+    let ocr_lang = match (tika::ocr_language(headers)?, config.ocr_language) {
         (Some(_), Some(_)) => {
             return Err(
                 "The tesseract languages are named by both a header and the config part"
@@ -562,6 +564,7 @@ fn tika_extract(
     };
     Ok(ExtractRequest {
         ocr_lang,
+        ocr_output: config.ocr_output,
         ..extract
     })
 }
@@ -602,7 +605,11 @@ async fn tika_multipart(
         let response = error(415, "The endpoint takes a multipart/form-data upload");
         return rejected(request, state, response).await;
     };
-    if let Err(message) = tika_extract(request.headers(), state, None) {
+    if let Err(message) = tika_extract(
+        request.headers(),
+        state,
+        tika::config::RequestConfig::default(),
+    ) {
         return rejected(request, state, error(400, &message)).await;
     }
     let headers = request.headers().clone();
@@ -623,8 +630,8 @@ async fn tika_multipart(
         .and_then(|config| {
             let config = config.unwrap_or_default();
             let answer = tika::resolve(multipart.target, &config, &headers)?;
-            let extract = tika_extract(&headers, state, config.ocr_language)
-                .map_err(|message| (400, message))?;
+            let extract =
+                tika_extract(&headers, state, config).map_err(|message| (400, message))?;
             Ok(tika_task(answer.into(), extract))
         });
     match task {
