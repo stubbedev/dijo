@@ -1,6 +1,6 @@
 //! The `config` part of tika-server's `/config` uploads: a parse context in Tika's JSON, of
-//! which dijo applies the content handler and the tesseract languages and output type, and decides
-//! the rest by itself.
+//! which dijo applies the content handler and the tesseract languages and output type, decides
+//! by itself when and how to OCR, and refuses the rest.
 
 use dijo_core::OcrOutputType;
 use serde_json::{Map, Value};
@@ -12,6 +12,27 @@ const HANDLER_TYPE: &str = "type";
 const TESSERACT: &str = "tesseract-ocr-parser";
 const TESSERACT_LANGUAGE: &str = "language";
 const TESSERACT_OUTPUT_TYPE: &str = "outputType";
+/// The settings of `TesseractOCRConfig` dijo applies.
+const TESSERACT_APPLIED: &[&str] = &[TESSERACT_LANGUAGE, TESSERACT_OUTPUT_TYPE];
+/// The settings of `TesseractOCRConfig` that tune when and how Tika OCRs an image and when it
+/// gives up, which dijo decides by itself: it OCRs only the images and pages without usable
+/// text, prepares them as it sees fit, and stops at `--timeout`.
+const TESSERACT_DECIDED_BY_DIJO: &[&str] = &[
+    "skipOcr",
+    "minFileSizeToOcr",
+    "maxFileSizeToOcr",
+    "timeoutMillis",
+    "pageSegMode",
+    "preserveInterwordSpacing",
+    "enableImagePreprocessing",
+    "applyRotation",
+    "density",
+    "depth",
+    "colorspace",
+    "filter",
+    "resize",
+    "preloadLangs",
+];
 /// The components whose settings tune when and how Tika OCRs a PDF or an image and when it
 /// gives up, which dijo decides by itself: it OCRs only the images and pages without usable
 /// text, and stops at `--timeout`.
@@ -40,6 +61,7 @@ pub fn parse(json: &[u8]) -> Result<RequestConfig, String> {
         match name.as_str() {
             HANDLER_FACTORY => config.handler = Some(handler(settings)?),
             TESSERACT => {
+                refuse_unsupported_tesseract_settings(settings)?;
                 config.ocr_language = ocr_language(settings)?;
                 config.ocr_output = ocr_output(settings)?;
             }
@@ -64,8 +86,23 @@ fn handler(settings: &Map<String, Value>) -> Result<Handler, String> {
     Handler::named(name).map_err(|unknown| unknown.to_string())
 }
 
-/// The tesseract languages `settings` name; the rest of tesseract's settings tune its OCR,
-/// which dijo decides by itself.
+/// Refuses the first of tesseract's `settings` that dijo neither applies nor decides by itself,
+/// naming the ones it accepts.
+fn refuse_unsupported_tesseract_settings(settings: &Map<String, Value>) -> Result<(), String> {
+    let accepted = || TESSERACT_APPLIED.iter().chain(TESSERACT_DECIDED_BY_DIJO);
+    let Some(key) = settings
+        .keys()
+        .find(|key| !accepted().any(|accepted| accepted == key))
+    else {
+        return Ok(());
+    };
+    Err(format!(
+        "The setting {key} of {TESSERACT} is not supported; the supported settings are {}",
+        accepted().copied().collect::<Vec<_>>().join(", ")
+    ))
+}
+
+/// The tesseract languages `settings` name.
 fn ocr_language(settings: &Map<String, Value>) -> Result<Option<String>, String> {
     settings
         .get(TESSERACT_LANGUAGE)
@@ -173,6 +210,48 @@ mod tests {
             Err("The outputType ALTO of tesseract-ocr-parser is not one of TXT, HOCR".to_string())
         );
         assert!(parse(br#"{"tesseract-ocr-parser": {"outputType": 1}}"#).is_err());
+    }
+
+    #[test]
+    fn the_tesseract_settings_dijo_decides_by_itself_are_accepted_and_ignored() {
+        for key in TESSERACT_DECIDED_BY_DIJO {
+            let json = format!(r#"{{"tesseract-ocr-parser": {{"{key}": 1, "language": "eng"}}}}"#);
+            assert_eq!(
+                parse(json.as_bytes()),
+                Ok(RequestConfig {
+                    handler: None,
+                    ocr_language: Some("eng".to_string()),
+                    ocr_output: OcrOutputType::Txt,
+                }),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_tesseract_settings_dijo_cannot_honour_are_refused_by_name() {
+        let supported = "language, outputType, skipOcr, minFileSizeToOcr, maxFileSizeToOcr, \
+                         timeoutMillis, pageSegMode, preserveInterwordSpacing, \
+                         enableImagePreprocessing, applyRotation, density, depth, colorspace, \
+                         filter, resize, preloadLangs";
+        for key in [
+            "otherTesseractConfig",
+            "pageSeparator",
+            "inlineContent",
+            "tesseractPath",
+            "tessdataPath",
+            "imageMagickPath",
+            "bogus",
+        ] {
+            let json = format!(r#"{{"tesseract-ocr-parser": {{"language": "eng", "{key}": ""}}}}"#);
+            assert_eq!(
+                parse(json.as_bytes()),
+                Err(format!(
+                    "The setting {key} of tesseract-ocr-parser is not supported; the supported \
+                     settings are {supported}"
+                )),
+            );
+        }
     }
 
     #[test]
