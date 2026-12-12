@@ -1,3 +1,21 @@
+# 0.2.22 (2026-12-12)
+
+### Added
+
+* `tesseract-ocr-parser` `outputType` `HOCR` is honoured on `/tika/config/html`: images and OCRed PDF pages are answered
+  with tesseract's hOCR (`ocr_page`, `ocr_carea`, `ocr_par`, `ocr_line`, `ocrx_word` with `bbox` and `x_wconf`), boxes in
+  the pixels of the image or of the page as rendered for OCR (#421, #423).
+
+### Changed
+
+* Every `tesseract-ocr-parser` setting is now applied (`language`, `outputType`), accepted and ignored by design (the
+  settings that tune when and how OCR runs, such as `skipOcr` and `minFileSizeToOcr`), or refused with 400 naming it
+  and the supported settings, instead of being dropped silently (#422).
+
+### Security
+
+* `serde`, `serde_core` and `serde_derive` 1.0.229, which were yanked, are replaced by 1.0.230.
+
 # 0.2.21 (2026-12-07)
 
 ### Security
