@@ -215,33 +215,52 @@ fn emit(
     image_page: NonZeroU32,
 ) -> Result<(), Stop> {
     xhtml.metadata_mut().add(ocr::REPORT, attempt.report(page));
+    write_reading(xhtml, attempt, output, image_page, DivEnd::Embedded)
+}
+
+/// How the div of class `ocr` a reading is written in ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DivEnd {
+    /// As Tika's `EmbeddedContentHandler` and `BodyContentHandler` pass the OCR parser's own
+    /// document into the document it reads an image of: the line is broken after it twice.
+    Embedded,
+    /// As another `XHTMLContentHandler` ended it, which broke the line after it once.
+    PassedOn,
+}
+
+/// What a reading read, if it read anything, in a div of class `ocr` ended as `end` says: as
+/// its text, or as tesseract's hOCR of page `page` as Tika's `TesseractOCRParser` passes it into
+/// the document, as `output` asks.
+pub fn write_reading(
+    xhtml: &mut Xhtml,
+    attempt: &ocr::Attempt,
+    output: OcrOutputType,
+    page: NonZeroU32,
+    end: DivEnd,
+) -> Result<(), Stop> {
     match output {
-        OcrOutputType::Txt => write_text(xhtml, attempt),
-        OcrOutputType::Hocr => write_hocr(xhtml, attempt, image_page),
+        OcrOutputType::Txt => {
+            let Some(text) = attempt.text() else {
+                return Ok(());
+            };
+            xhtml.start_element_with("div", &[("class", "ocr")])?;
+            xhtml.characters(text)?;
+        }
+        OcrOutputType::Hocr => {
+            let Some(reading) = attempt.reading() else {
+                return Ok(());
+            };
+            xhtml.start_element_with("div", &[("class", "ocr")])?;
+            ocr::hocr::write(xhtml, reading, page)?;
+        }
     }
-}
-
-/// The text of a reading, if it read any, in a div of class `ocr` of `PreparingOcrParser`'s own
-/// document, as Tika's `EmbeddedContentHandler` and `BodyContentHandler` pass it into the
-/// document it reads an image of.
-pub fn write_text(xhtml: &mut Xhtml, attempt: &ocr::Attempt) -> Result<(), Stop> {
-    let Some(text) = attempt.text() else {
-        return Ok(());
-    };
-    xhtml.start_element_with("div", &[("class", "ocr")])?;
-    xhtml.characters(text)?;
-    end_block(xhtml)
-}
-
-/// What a reading read, if it read anything, as hOCR of page `page` of the image, in a div of
-/// class `ocr`, as Tika's `TesseractOCRParser` passes tesseract's hOCR into the document.
-fn write_hocr(xhtml: &mut Xhtml, attempt: &ocr::Attempt, page: NonZeroU32) -> Result<(), Stop> {
-    let Some(reading) = attempt.reading() else {
-        return Ok(());
-    };
-    xhtml.start_element_with("div", &[("class", "ocr")])?;
-    ocr::hocr::write(xhtml, reading, page)?;
-    end_block(xhtml)
+    match end {
+        DivEnd::Embedded => end_block(xhtml),
+        DivEnd::PassedOn => {
+            xhtml.end_element_passed_on("div")?;
+            xhtml.ignorable_whitespace("\n")
+        }
+    }
 }
 
 /// Ends a div of the enricher's own document: the image's document breaks the line after it,

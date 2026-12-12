@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 use super::tesseract::{Area, Reading, TextKind};
 use crate::formats::xhtml::{Stop, Xhtml};
 
-/// Writes a reading of page `page` of an image as hOCR.
+/// Writes a reading of page `page` of an image, or of a rendered page of a PDF, as hOCR.
 pub(crate) fn write(xhtml: &mut Xhtml, reading: &Reading, page: NonZeroU32) -> Result<(), Stop> {
     let (width, height) = reading.extent;
     let mut ids = Ids {

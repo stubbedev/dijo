@@ -721,7 +721,7 @@ fn is_illustrator(pdf: &Pdf) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{PdfOcrStrategy, PdfParserConfig, TesseractOcrConfig};
+    use crate::config::{OcrOutputType, PdfOcrStrategy, PdfParserConfig, TesseractOcrConfig};
     use crate::formats::embedded::EXCEPTION_WARNING;
     use crate::formats::testing::documents;
     use std::collections::BTreeMap;
@@ -1191,6 +1191,55 @@ mod tests {
                 assert_eq!(count, counted(expected), "{strategy:?}");
             }
         }
+    }
+
+    /// A page dijo OCRs is written as tesseract's hOCR when the output type asks for it, whether
+    /// OCR text is added to its text layer or Tika's PDF parser OCRs it itself, its areas in the
+    /// pixels of the page as it is rendered for OCR, as Tika passes on tesseract's hOCR of the
+    /// rendered page; as text otherwise (#423).
+    #[test]
+    fn writes_the_pages_it_ocrs_as_hocr_when_asked() {
+        let scanned = std::fs::read("../test_files/documents/eng-ocr.pdf").unwrap();
+        let rendered =
+            crate::ocr::PdfPages::open(std::sync::Arc::new(scanned.clone()), "").unwrap();
+        let extract = |strategy: PdfOcrStrategy, output: OcrOutputType| {
+            crate::Extractor::new()
+                .set_xml_output(true)
+                .set_pdf_config(PdfParserConfig::new().set_ocr_strategy(strategy))
+                .set_ocr_config(TesseractOcrConfig::new().set_output_type(output))
+                .extract_bytes_to_string(&scanned)
+                .unwrap()
+                .0
+        };
+        for (strategy, resolution) in [
+            (PdfOcrStrategy::AUTO, crate::ocr::Resolution::Capped),
+            (
+                PdfOcrStrategy::OCR_AND_TEXT_EXTRACTION,
+                crate::ocr::Resolution::Full,
+            ),
+        ] {
+            let (page, _) = rendered.render(0, resolution).unwrap();
+            let xml = extract(strategy, OcrOutputType::Hocr);
+            let hocr_page = format!(
+                r#"<div class="ocr_page" id="page_1" title="bbox 0 0 {} {}; ppageno 0">"#,
+                page.width(),
+                page.height()
+            );
+            assert!(
+                xml.contains(&hocr_page),
+                "{strategy:?}: {hocr_page} in {xml}"
+            );
+            for hocr in [
+                r#"<p class="ocr_par" id="par_1_1""#,
+                "; x_wconf ",
+                ">Inventors</span>",
+            ] {
+                assert!(xml.contains(hocr), "{strategy:?}: {hocr} in {xml}");
+            }
+        }
+        let text = extract(PdfOcrStrategy::AUTO, OcrOutputType::Txt);
+        assert!(text.contains("Inventors Are Everywhere"), "{text}");
+        assert!(!text.contains("ocrx_word"), "{text}");
     }
 
     /// A document of a form with a field of each kind, a non-terminal field holding `address`

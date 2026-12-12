@@ -8,14 +8,15 @@
 //! passed on in order.
 
 use std::convert::Infallible;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::cos::Document;
 use super::quality::{self, Assessment, Unmapped};
-use crate::config::{ParserConfigs, Password, PdfOcrStrategy, PdfParserConfig};
+use crate::config::{OcrOutputType, ParserConfigs, Password, PdfOcrStrategy, PdfParserConfig};
 use crate::errors::Error;
 use crate::formats::embedded::{OcrLanguage, EXCEPTION_WARNING};
-use crate::formats::image::enricher::write_text;
+use crate::formats::image::enricher::{write_reading, DivEnd};
 use crate::formats::image::PREPARING_OCR_PARSER;
 use crate::formats::xhtml::{Stop, Xhtml};
 use crate::formats::{Difference, Failure};
@@ -270,6 +271,7 @@ pub(super) struct PageOcr {
     /// The password the document opens with.
     password: String,
     resolution: Resolution,
+    output: OcrOutputType,
 }
 
 impl PageOcr {
@@ -313,6 +315,7 @@ impl PageOcr {
             document,
             password,
             resolution: check.resolution(),
+            output: configs.ocr.output_type(),
         })
     }
 
@@ -423,7 +426,7 @@ impl PageOcr {
             Ok(Recognized { read, language }) => (
                 PageReading::Read {
                     attempt: Box::new(read),
-                    page: index as u32 + 1,
+                    page: NonZeroU32::MIN.saturating_add(index as u32),
                 },
                 language,
             ),
@@ -435,7 +438,10 @@ impl PageOcr {
 /// What reading a page by OCR gave.
 pub(super) enum PageReading {
     /// The reading of the page, on its page number.
-    Read { attempt: Box<Attempt>, page: u32 },
+    Read {
+        attempt: Box<Attempt>,
+        page: NonZeroU32,
+    },
     /// Nothing, OCR being skipped.
     Skipped,
     /// The page could not be rendered or read, for this reason.
@@ -459,12 +465,18 @@ impl PageReading {
     /// parser recorded and its text written, unless OCR is skipped, where Tika records it
     /// though it reads nothing (#114). A page the OCR parser fails
     /// on fails the document, as `OCR2XHTML` and `PDF2XHTML` throw the first such failure once
-    /// every page is written.
-    fn recognize(&self, xhtml: &mut Xhtml) -> Result<(), Failure> {
+    /// every page is written. What it read is written as `output` asks.
+    fn recognize(&self, xhtml: &mut Xhtml, output: OcrOutputType) -> Result<(), Failure> {
         match self {
-            Self::Read { attempt, .. } => {
+            Self::Read { attempt, page } => {
                 xhtml.record_parser(PREPARING_OCR_PARSER);
-                Ok(write_text(xhtml, attempt)?)
+                Ok(write_reading(
+                    xhtml,
+                    attempt,
+                    output,
+                    *page,
+                    DivEnd::Embedded,
+                )?)
             }
             Self::Skipped => Ok(()),
             Self::Failed(failure) => Err(Failure::Extraction(Error::ParseError(format!(
@@ -485,21 +497,17 @@ impl PageReading {
         }
     }
 
-    /// `TextLayerCheckingPdfParser.useOcr`: the reading's text in a div of class `ocr`, as the
-    /// OCR parser's own handler wrote it, then its report.
-    fn write(&self, xhtml: &mut Xhtml) -> Result<(), Stop> {
+    /// `TextLayerCheckingPdfParser.useOcr`: what the reading read in a div of class `ocr`, as
+    /// the OCR parser's own handler wrote it as `output` asks, then its report. The areas of
+    /// hOCR are in the pixels of the rendered page, as Tika passes on tesseract's hOCR of it.
+    fn write(&self, xhtml: &mut Xhtml, output: OcrOutputType) -> Result<(), Stop> {
         let Self::Read { attempt, page } = self else {
             return Ok(());
         };
-        if let Some(text) = attempt.text() {
-            xhtml.start_element_with("div", &[("class", "ocr")])?;
-            xhtml.characters(text)?;
-            xhtml.end_element_passed_on("div")?;
-            xhtml.ignorable_whitespace("\n")?;
-        }
+        write_reading(xhtml, attempt, output, *page, DivEnd::PassedOn)?;
         xhtml
             .metadata_mut()
-            .add(ocr::REPORT, attempt.report(Some(*page)));
+            .add(ocr::REPORT, attempt.report(Some(page.get())));
         Ok(())
     }
 }
@@ -542,7 +550,7 @@ impl EndPage for PageHook<'_, '_, '_> {
             PageCheck::Add => {
                 reading.warn(xhtml, index);
                 held(xhtml)?;
-                Ok(reading.write(xhtml)?)
+                Ok(reading.write(xhtml, self.ocr.output)?)
             }
             PageCheck::Weigh(layer) => {
                 reading.warn(xhtml, index);
@@ -551,7 +559,7 @@ impl EndPage for PageHook<'_, '_, '_> {
                 }
                 self.replace(xhtml, index, &layer, &reading)
             }
-            PageCheck::Recognize => reading.recognize(xhtml),
+            PageCheck::Recognize => reading.recognize(xhtml, self.ocr.output),
             PageCheck::Settle { glyphs, unmapped } => {
                 let page = xhtml.hold(|xhtml| held(xhtml))?;
                 let layer = quality::assess(page.text(), glyphs, unmapped, self.ocr.unmapped);
@@ -581,7 +589,7 @@ impl PageHook<'_, '_, '_> {
             REJECTED_TEXT_LAYER,
             format!("{}:{}", index + 1, layer.fault),
         );
-        Ok(reading.write(xhtml)?)
+        Ok(reading.write(xhtml, self.ocr.output)?)
     }
 }
 
