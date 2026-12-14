@@ -17,8 +17,8 @@ dijo-base = { path = "../dijo-base", default-features = false }
 dijo-image = { path = "../dijo-image", default-features = false }
 arrayvec = "0.7.9"
 flate2 = "1.1.11"
-hayro-ccitt = "0.5.0"
-hayro-jbig2 = "0.4.0"
+hayro-ccitt = "0.6.0"
+hayro-jbig2 = "0.5.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "tiff", "webp", "bmp", "gif", "pnm", "tga", "jpeg"] }
 lopdf = { version = "0.48.0", default-features = false }
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz"] }
