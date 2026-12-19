@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::common::server::Server;
+use crate::common::server::{Answer, Server};
 #[cfg(target_os = "linux")]
 use crate::common::tree_rss_bytes;
 use crate::common::{corpus, mutate, XorShift};
@@ -52,7 +52,7 @@ fn load(
     server: &Server,
     duration: Duration,
     pick: &(dyn Fn(usize, usize) -> (String, Vec<u8>) + Sync),
-    check: &(dyn Fn(&str, u16, &[u8]) + Sync),
+    check: &(dyn Fn(&str, Answer) + Sync),
 ) -> Run {
     let deadline = Instant::now() + duration;
     let samples = Mutex::new(Vec::new());
@@ -64,8 +64,10 @@ fn load(
                 let mut round = 0;
                 while Instant::now() < deadline {
                     let (name, body) = pick(client, round);
-                    let response = server.request("POST", "/extract?format=json", &[], &body);
-                    check(&name, response.status, &response.body);
+                    check(
+                        &name,
+                        server.answer("POST", "/extract?format=json", &[], &body),
+                    );
                     requests.fetch_add(1, Ordering::Relaxed);
                     round += 1;
                 }
@@ -100,7 +102,8 @@ fn a_long_run_answers_alike_and_keeps_its_memory_level() {
         &server,
         duration(),
         &|client, round| originals[(client * 7 + round) % originals.len()].clone(),
-        &|name, status, _| {
+        &|name, answer| {
+            let status = answer.complete().status;
             let expected = *first
                 .lock()
                 .unwrap()
@@ -133,8 +136,10 @@ fn a_long_run_answers_alike_and_keeps_its_memory_level() {
 }
 
 /// Damaged copies among the documents, from four clients, with every worker in a process of
-/// its own: each request is answered, with an extraction or a JSON error, workers that crash or
-/// hang are replaced, and at the end the server still extracts a clean document correctly.
+/// its own: each request is answered, with an extraction or a JSON error, or with an extraction
+/// whose worker crashed or ran out of time after it began, which the server cuts short; workers
+/// that crash or hang are replaced, and at the end the server still extracts a clean document
+/// correctly.
 #[test]
 #[ignore = "runs for minutes; run with `just test-soak`"]
 fn damaged_documents_under_load_are_answered_and_workers_recover() {
@@ -150,6 +155,7 @@ fn damaged_documents_under_load_are_answered_and_workers_recover() {
     ]);
     let originals = corpus();
     let random = Mutex::new(XorShift(seed));
+    let cut_short = AtomicUsize::new(0);
     let run = load(
         &server,
         duration(),
@@ -162,18 +168,32 @@ fn damaged_documents_under_load_are_answered_and_workers_recover() {
                 (format!("damaged {name}"), mutate(bytes, &mut random))
             }
         },
-        &|name, status, body| {
-            assert!(
-                ANSWERED.contains(&status),
-                "{name} answered {status}; SOAK_SEED={seed}"
-            );
-            assert!(
-                serde_json::from_slice::<serde_json::Value>(body).is_ok(),
-                "{name} answered {status} with no JSON; SOAK_SEED={seed}"
-            );
+        &|name, answer| match answer {
+            Answer::Complete(response) => {
+                let status = response.status;
+                assert!(
+                    ANSWERED.contains(&status),
+                    "{name} answered {status}; SOAK_SEED={seed}"
+                );
+                assert!(
+                    serde_json::from_slice::<serde_json::Value>(&response.body).is_ok(),
+                    "{name} answered {status} with no JSON; SOAK_SEED={seed}"
+                );
+            }
+            Answer::CutShort { status, received } => {
+                assert_eq!(
+                    status, 200,
+                    "{name} answered {status} and was cut short after {received} bytes; SOAK_SEED={seed}"
+                );
+                cut_short.fetch_add(1, Ordering::Relaxed);
+            }
         },
     );
-    eprintln!("{} requests answered", run.requests);
+    eprintln!(
+        "{} requests answered, {} of them cut short",
+        run.requests,
+        cut_short.load(Ordering::Relaxed)
+    );
     assert_eq!(server.request("GET", "/healthz", &[], b"").status, 200);
     let clean = server.post_file("/extract", &[], "simple.odt");
     assert_eq!(clean.status, 200);
