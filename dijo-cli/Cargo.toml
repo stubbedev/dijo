@@ -30,7 +30,7 @@ http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server-graceful", "http1"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "signal", "fs", "sync", "macros", "io-util"] }
-walkdir = "2.5.1"
+walkdir = "3.1.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.42.0"
 unicode-normalization = "0.1.26"
@@ -42,4 +42,4 @@ libc = "0.2.191"
 [dev-dependencies]
 crc32fast = "1.5.6"
 flate2 = "1.1.11"
-jsonschema = { version = "0.64.0", default-features = false }
+jsonschema = { version = "0.65.0", default-features = false }

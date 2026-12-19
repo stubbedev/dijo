@@ -333,33 +333,12 @@ pub(crate) fn decode(data: &[u8]) -> Result<GrayImage, String> {
         hayro_jbig2::Page::new_embedded(&page, None, &hayro_jbig2::DecodeSettings::default())
             .map_err(|e| format!("cannot read the JBIG2: {e}"))?;
     super::decode::decodable(image.width(), image.height())?;
-    let mut gray = Gray {
-        pixels: Vec::with_capacity(image.width() as usize * image.height() as usize),
-    };
-    image
-        .decode(&mut gray)
+    let pixels = image
+        .decode()
+        .and_then(|bitmap| Ok(bitmap.data_u8()?))
         .map_err(|e| format!("cannot decode the JBIG2: {e}"))?;
-    GrayImage::from_raw(image.width(), image.height(), gray.pixels)
+    GrayImage::from_raw(image.width(), image.height(), pixels)
         .ok_or_else(|| "the JBIG2 decoded to fewer pixels than its size".to_owned())
-}
-
-/// Collects decoded pixels in grey: black for set pixels, white for the others.
-struct Gray {
-    pixels: Vec<u8>,
-}
-
-impl hayro_jbig2::Decoder for Gray {
-    fn push_pixel(&mut self, black: bool) {
-        self.pixels.push(if black { 0 } else { 255 });
-    }
-
-    fn push_pixel_chunk(&mut self, black: bool, chunk_count: u32) {
-        let level = if black { 0 } else { 255 };
-        self.pixels
-            .extend(std::iter::repeat_n(level, chunk_count as usize * 8));
-    }
-
-    fn next_line(&mut self) {}
 }
 
 #[cfg(test)]

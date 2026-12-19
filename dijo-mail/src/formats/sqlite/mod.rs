@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::fmt::{Display, Write as _};
 use std::io::{self, Write};
 
-use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::types::ValueRef;
 use rusqlite::{ffi, Connection, Statement};
 
 use crate::config::ParserConfigs;
@@ -511,15 +511,13 @@ impl<'c> Database<'c> {
     fn text(&mut self, value: ValueRef<'_>) -> Result<String, Failure> {
         let text = self
             .as_text
-            .query_row([ToSqlOutput::Borrowed(value)], |row| {
-                match row.get_ref(0)? {
-                    ValueRef::Text(text) => Ok(java::utf8(text)),
-                    other => Err(rusqlite::Error::InvalidColumnType(
-                        0,
-                        "text".to_owned(),
-                        other.data_type(),
-                    )),
-                }
+            .query_row([value], |row| match row.get_ref(0)? {
+                ValueRef::Text(text) => Ok(java::utf8(text)),
+                other => Err(rusqlite::Error::InvalidColumnType(
+                    0,
+                    "text".to_owned(),
+                    other.data_type(),
+                )),
             })
             .map_err(|error| malformed("converting a value to text", error))?;
         Ok(text)

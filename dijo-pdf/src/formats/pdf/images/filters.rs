@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use hayro_ccitt::{DecodeSettings, Decoder, DecoderContext, EncodingMode};
+use hayro_ccitt::{DecodeSettings, Decoder, EncodingMode};
 use lopdf::{Dictionary, Object};
 
 use super::super::cos::{as_dict, invalid_filter, name_string, Pdf};
@@ -134,6 +134,7 @@ fn ccitt(
         rows_are_byte_aligned: byte_aligned && !end_of_line,
         encoding,
         strict: false,
+        cancel: None,
     };
     let mut bitmap = Bitmap {
         rows: vec![0u8; size as usize],
@@ -141,8 +142,7 @@ fn ccitt(
         columns: columns as usize,
         row: 0,
     };
-    let mut context = DecoderContext::new(settings);
-    hayro_ccitt::decode(data, &mut bitmap, &mut context)
+    hayro_ccitt::decode(data, &mut bitmap, &settings)
         .map_err(|error| thrown_io(format!("CCITT data that does not decode: {error}")))?;
     let black_is_one = matches!(pdf.get(params, b"BlackIs1"), Some(Object::Boolean(true)));
     let mut rows = bitmap.rows;
@@ -255,53 +255,20 @@ fn jbig2_raster(image: &hayro_jbig2::Page) -> Option<Vec<u8>> {
     if i32::try_from(length).is_err() {
         return None;
     }
-    let mut raster = Jbig2Raster {
-        bytes: Vec::with_capacity(length),
-        byte: 0,
-        bits: 0,
-    };
-    image.decode(&mut raster).ok()?;
-    (raster.bytes.len() == length).then_some(raster.bytes)
-}
-
-/// The rows of a JBIG2 image as the decoder pushes its pixels: a bit set for each white one.
-struct Jbig2Raster {
-    bytes: Vec<u8>,
-    /// The bits of the row's byte being filled, from its most significant one.
-    byte: u8,
-    bits: u32,
-}
-
-impl Jbig2Raster {
-    fn push_byte(&mut self) {
-        self.bytes.push(self.byte);
-        self.byte = 0;
-        self.bits = 0;
-    }
-}
-
-impl hayro_jbig2::Decoder for Jbig2Raster {
-    fn push_pixel(&mut self, black: bool) {
-        if !black {
-            self.byte |= 0x80 >> self.bits;
-        }
-        self.bits += 1;
-        if self.bits == 8 {
-            self.push_byte();
+    let bitmap = image.decode().ok()?;
+    let last_byte = 0xFFu8 << ((8 - image.width() % 8) % 8);
+    let mut raster = Vec::with_capacity(length);
+    for row in bitmap.rows() {
+        raster.extend(
+            row.iter()
+                .flat_map(|word| (!word).to_be_bytes())
+                .take(stride),
+        );
+        if let Some(byte) = raster.last_mut() {
+            *byte &= last_byte;
         }
     }
-
-    fn push_pixel_chunk(&mut self, black: bool, chunk_count: u32) {
-        let byte = if black { 0x00 } else { 0xFF };
-        self.bytes
-            .extend(std::iter::repeat_n(byte, chunk_count as usize));
-    }
-
-    fn next_line(&mut self) {
-        if self.bits > 0 {
-            self.push_byte();
-        }
-    }
+    (raster.len() == length).then_some(raster)
 }
 
 #[cfg(test)]

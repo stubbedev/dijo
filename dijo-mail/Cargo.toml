@@ -22,7 +22,7 @@ cpio = "0.4.2"
 flate2 = { version = "1.1.11", features = ["zlib-rs"] }
 memchr = "2.8.3"
 regex = "1.13.2"
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "column_decltype", "serialize"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "column_decltype", "serialize"] }
 unicode-normalization = "0.1.26"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
