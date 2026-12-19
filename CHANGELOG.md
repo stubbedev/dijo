@@ -1,3 +1,10 @@
+# 0.2.23 (2026-12-19)
+
+### Changed
+
+* Rust dependencies are updated, among them `hayro` 0.10 with `hayro-jbig2` 0.5, `hayro-jpeg2000` 0.6 and
+  `hayro-ccitt` 0.6, `rusqlite` 0.44, `walkdir` 3, `ureq` 3.6, `hyper` 1.13.1 and `jsonschema` 0.65 (#424).
+
 # 0.2.22 (2026-12-12)
 
 ### Added
