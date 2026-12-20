@@ -1,5 +1,5 @@
 //! Long runs of the server under load, which `just test-soak` runs nightly. SOAK_SECONDS sets
-//! how long each lasts, SOAK_SEED repeats the damage of a failing run.
+//! how long each lasts, SOAK_SEED repeats the documents each client sent in a failing run.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,6 +17,7 @@ const DEFAULT_SECONDS: u64 = 120;
 const ANSWERED: [u16; 6] = [200, 413, 415, 422, 500, 504];
 const MEMORY_GROWTH: f64 = 1.25;
 const MEMORY_SLACK_BYTES: u64 = 64 << 20;
+const CLIENT_SEED_STRIDE: u64 = 0x9E37_79B9_7F4A_7C15;
 
 fn duration() -> Duration {
     Duration::from_secs(
@@ -39,6 +40,25 @@ fn seed() -> u64 {
     )
 }
 
+/// One client's documents, half of them damaged, drawn from a generator of the client's own, so
+/// a seed fixes what each client sends however the clients' threads are scheduled.
+fn damaged_picker(
+    originals: &[(String, Vec<u8>)],
+    seed: u64,
+    client: usize,
+) -> impl FnMut() -> (String, Vec<u8>) + '_ {
+    let mut random =
+        XorShift(seed.wrapping_add((client as u64).wrapping_mul(CLIENT_SEED_STRIDE)) | 1);
+    move || {
+        let (name, bytes) = &originals[random.below(originals.len())];
+        if random.below(2) == 0 {
+            (name.clone(), bytes.clone())
+        } else {
+            (format!("damaged {name}"), mutate(bytes, &mut random))
+        }
+    }
+}
+
 /// What a load run saw: how many requests were answered, and the server's memory, sampled every
 /// second.
 struct Run {
@@ -46,12 +66,12 @@ struct Run {
     memory: Vec<u64>,
 }
 
-/// Posts documents from `CLIENTS` threads until `duration` has passed, each picked by `pick`,
-/// and hands every answer to `check`.
-fn load(
+/// Posts documents from `CLIENTS` threads until `duration` has passed, each client taking them
+/// in turn from the picker `picker` makes for it, and hands every answer to `check`.
+fn load<Pick: FnMut() -> (String, Vec<u8>)>(
     server: &Server,
     duration: Duration,
-    pick: &(dyn Fn(usize, usize) -> (String, Vec<u8>) + Sync),
+    picker: &(dyn Fn(usize) -> Pick + Sync),
     check: &(dyn Fn(&str, Answer) + Sync),
 ) -> Run {
     let deadline = Instant::now() + duration;
@@ -61,15 +81,14 @@ fn load(
     thread::scope(|scope| {
         for client in 0..CLIENTS {
             scope.spawn(move || {
-                let mut round = 0;
+                let mut pick = picker(client);
                 while Instant::now() < deadline {
-                    let (name, body) = pick(client, round);
+                    let (name, body) = pick();
                     check(
                         &name,
                         server.answer("POST", "/extract?format=json", &[], &body),
                     );
                     requests.fetch_add(1, Ordering::Relaxed);
-                    round += 1;
                 }
             });
         }
@@ -96,12 +115,19 @@ fn load(
 #[ignore = "runs for minutes; run with `just test-soak`"]
 fn a_long_run_answers_alike_and_keeps_its_memory_level() {
     let server = Server::start(&["--workers", &CLIENTS.to_string(), "--timeout", "60"]);
-    let originals = corpus();
+    let originals = &corpus();
     let first: Mutex<HashMap<String, u16>> = Mutex::new(HashMap::new());
     let run = load(
         &server,
         duration(),
-        &|client, round| originals[(client * 7 + round) % originals.len()].clone(),
+        &|client| {
+            let mut next = client * 7;
+            move || {
+                let document = originals[next % originals.len()].clone();
+                next += 1;
+                document
+            }
+        },
         &|name, answer| {
             let status = answer.complete().status;
             let expected = *first
@@ -153,21 +179,12 @@ fn damaged_documents_under_load_are_answered_and_workers_recover() {
         "--timeout",
         "20",
     ]);
-    let originals = corpus();
-    let random = Mutex::new(XorShift(seed));
+    let originals = &corpus();
     let cut_short = AtomicUsize::new(0);
     let run = load(
         &server,
         duration(),
-        &|_, _| {
-            let mut random = random.lock().unwrap();
-            let (name, bytes) = &originals[random.below(originals.len())];
-            if random.below(2) == 0 {
-                (name.clone(), bytes.clone())
-            } else {
-                (format!("damaged {name}"), mutate(bytes, &mut random))
-            }
-        },
+        &|client| damaged_picker(originals, seed, client),
         &|name, answer| match answer {
             Answer::Complete(response) => {
                 let status = response.status;
@@ -200,4 +217,29 @@ fn damaged_documents_under_load_are_answered_and_workers_recover() {
     assert!(clean
         .text()
         .contains("These are a few of my favorite things"));
+}
+
+/// A seed repeats each client's documents whatever the other clients drew in between.
+#[test]
+fn a_seed_repeats_each_clients_documents_however_the_clients_interleave() {
+    const DRAWS: usize = 32;
+    let originals = &corpus();
+    let seed = 1_797_673_968_813_973_013;
+    let alone: Vec<_> = (0..CLIENTS)
+        .map(|client| {
+            let mut pick = damaged_picker(originals, seed, client);
+            (0..DRAWS).map(|_| pick()).collect::<Vec<_>>()
+        })
+        .collect();
+    let mut pickers: Vec<_> = (0..CLIENTS)
+        .map(|client| damaged_picker(originals, seed, client))
+        .collect();
+    let mut interleaved = vec![Vec::new(); CLIENTS];
+    for _ in 0..DRAWS {
+        for client in (0..CLIENTS).rev() {
+            interleaved[client].push(pickers[client]());
+        }
+    }
+    assert_eq!(interleaved, alone);
+    assert_ne!(alone[0], alone[1]);
 }
