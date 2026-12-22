@@ -7,7 +7,8 @@ set -euo pipefail
 # and the image libraries vcpkg builds statically at a pinned commit (ci/tesseract-library); on Linux
 # and Windows heif-png (dijo-native/heif-png) to decode HEIC, HEIF and AVIF, which macOS decodes with its own
 # sips; and the license files of everything linked into them. On Linux it builds against the system's C library, which the glibc release binary
-# then needs, as it does.
+# then needs, as it does. OCR_PLATFORM=Darwin-arm64 on Linux cross-compiles the macOS library with LLVM
+# against the macOS SDK in SDKROOT (ci/vcpkg-darwin).
 
 if [ "$#" -ne 1 ]; then
     echo "usage: $0 <output directory>" >&2
@@ -19,7 +20,10 @@ output=$1
 # shellcheck source=ci/vcpkg.env
 source "$here/vcpkg.env"
 
-case "$(uname -s)-$(uname -m)" in
+host="$(uname -s)-$(uname -m)"
+platform=${OCR_PLATFORM:-$host}
+overlay=() chainload=()
+case "$platform" in
     Linux-x86_64 | Linux-aarch64)
         if [ "$(uname -m)" = x86_64 ]; then
             triplet=x64-linux
@@ -32,9 +36,16 @@ case "$(uname -s)-$(uname -m)" in
         native() { printf '%s\n' "$1"; }
         ;;
     Darwin-arm64 | Darwin-x86_64)
-        if [ "$(uname -m)" = arm64 ]; then triplet=arm64-osx; else triplet=x64-osx; fi
+        if [ "$platform" = Darwin-arm64 ]; then triplet=arm64-osx; else triplet=x64-osx; fi
         library=libdijo_tesseract.dylib bootstrap=(./bootstrap-vcpkg.sh) heif=
         sha512=(shasum -a 512)
+        if [ "$platform" != "$host" ]; then
+            sha512=(sha512sum)
+            overlay=(--overlay-triplets="$here/vcpkg-darwin")
+            # tesseract asks whether leptonica reads TIFF by running a program, which this host cannot; 0 is yes,
+            # as vcpkg builds it.
+            chainload=(-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$here/vcpkg-darwin/toolchain.cmake" -DLEPT_TIFF_RESULT=0)
+        fi
         native() { printf '%s\n' "$1"; }
         ;;
     MINGW*-x86_64 | MSYS*-x86_64)
@@ -43,21 +54,29 @@ case "$(uname -s)-$(uname -m)" in
         native() { cygpath -m "$1"; }
         ;;
     *)
-        echo "No vcpkg triplet for $(uname -s) on $(uname -m)" >&2
+        echo "No vcpkg triplet for $platform" >&2
         exit 1
         ;;
 esac
 
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
+if [ "$platform" != "$host" ]; then
+    llvm=$(llvm-config --bindir)
+    mkdir "$root.tools"
+    trap 'rm -rf "$root" "$root.tools"' EXIT
+    ln -s "$llvm/llvm-install-name-tool" "$root.tools/install_name_tool"
+    ln -s "$llvm/llvm-otool" "$root.tools/otool"
+    PATH="$root.tools:$PATH"
+fi
 git -C "$root" init --quiet
 git -C "$root" fetch --quiet --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_COMMIT"
 git -C "$root" checkout --quiet FETCH_HEAD
 (cd "$root" && "${bootstrap[@]}" -disableMetrics)
 toolchain=(-DCMAKE_TOOLCHAIN_FILE="$(native "$root/scripts/buildsystems/vcpkg.cmake")"
-    -DVCPKG_TARGET_TRIPLET="$triplet")
+    -DVCPKG_TARGET_TRIPLET="$triplet" ${chainload[@]+"${chainload[@]}"})
 
-"$root/vcpkg" install --triplet "$triplet" --clean-after-build leptonica
+"$root/vcpkg" install --triplet "$triplet" ${overlay[@]+"${overlay[@]}"} --clean-after-build leptonica
 archive="$root/tesseract.tar.gz"
 curl --fail --silent --show-error --location --max-time 300 --output "$archive" \
     "https://github.com/tesseract-ocr/tesseract/archive/$TESSERACT_VERSION.tar.gz"

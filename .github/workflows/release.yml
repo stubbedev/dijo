@@ -25,8 +25,6 @@ jobs:
             target: x86_64-linux
           - os: ubuntu-22.04-arm
             target: aarch64-linux
-          - os: macos-15
-            target: aarch64-macos
           - os: windows-2025
             target: x86_64-windows
     runs-on: ${{ matrix.os }}
@@ -118,6 +116,62 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
+          path: dist/*
+
+  macos:
+    name: build (aarch64-macos)
+    runs-on: ubuntu-24.04
+    container: ghcr.io/rust-cross/cargo-zigbuild@sha256:e98041d7748fa23021dc2ceabd710cf86548bdec7e934da7cc6c152f15566e69
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ env.TARGET }}
+      - name: Install what vcpkg and tesseract build with
+        run: >
+          apt-get update --quiet && apt-get install --yes --no-install-recommends
+          cmake file lld llvm llvm-dev nasm ninja-build patch pkg-config unzip zip
+      - uses: ./.github/actions/ocr-bundle
+        id: ocr
+        with:
+          platform: Darwin-arm64
+      - name: Build
+        env:
+          DIJO_OCR_BUNDLE: ${{ steps.ocr.outputs.dir }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: cargo zigbuild --release --locked --package dijo --target "$TARGET"
+      - name: Package
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="${GITHUB_REF_NAME#v}"; else version="${GITHUB_SHA::7}"; fi
+          name="dijo-${version}-aarch64-macos"
+          binary="target/$TARGET/release/dijo"
+          file "$binary" | grep -q "Mach-O 64-bit arm64 executable"
+          mkdir -p "dist/$name"
+          cp "$binary" LICENSE README.md "dist/$name/"
+          heading="Bundled OCR: tesseract, the libraries it links and its language data"
+          grep -aqF "$heading" "$binary"
+          licenses=$(find "target/$TARGET/release/build" -path "*/out/ocr/LICENSES.md")
+          test -f "$licenses"
+          {
+            cat LICENSE
+            echo
+            cat THIRD-PARTY-LICENSES.md
+            printf '\n# %s\n\n' "$heading"
+            cat "$licenses"
+          } > "dist/$name/LICENSES.md"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+          rm -rf "dist/$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aarch64-macos
           path: dist/*
 
   static:
@@ -349,7 +403,7 @@ jobs:
           push-to-registry: true
 
   publish:
-    needs: [build, static, sbom]
+    needs: [build, macos, static, sbom]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:

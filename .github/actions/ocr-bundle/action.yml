@@ -7,6 +7,9 @@ inputs:
   linked:
     description: Assemble the bundle of the static executable, which links tesseract itself
     default: "false"
+  platform:
+    description: The OCR_PLATFORM ci/ocr-vcpkg.sh cross-compiles tesseract for, instead of the runner's own
+    default: ""
 outputs:
   dir:
     description: The bundle's directory
@@ -19,12 +22,13 @@ runs:
       if: inputs.linked != 'true'
       with:
         path: ${{ runner.temp }}/vcpkg-cache
-        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/vcpkg.env', 'ci/ocr-vcpkg.sh') }}
-        restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-
+        key: vcpkg-${{ inputs.platform || format('{0}-{1}', runner.os, runner.arch) }}-${{ hashFiles('ci/vcpkg.env', 'ci/ocr-vcpkg.sh', 'ci/vcpkg-darwin/**') }}
+        restore-keys: vcpkg-${{ inputs.platform || format('{0}-{1}', runner.os, runner.arch) }}-
     - id: bundle
       shell: bash
       env:
         LINKED: ${{ inputs.linked }}
+        OCR_PLATFORM: ${{ inputs.platform }}
       run: |
         temp=$RUNNER_TEMP
         if [ "$RUNNER_OS" = Windows ]; then temp=$(cygpath --unix "$RUNNER_TEMP"); fi
