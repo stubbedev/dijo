@@ -1,3 +1,10 @@
+# 0.2.24 (2026-12-22)
+
+### Changed
+
+* The macOS archive is cross-compiled on Linux, and is no longer run on macOS before it is published. Its OCR library
+  runs on macOS 11 and later, as the executable does; it was built for macOS 15.
+
 # 0.2.23 (2026-12-19)
 
 ### Changed
