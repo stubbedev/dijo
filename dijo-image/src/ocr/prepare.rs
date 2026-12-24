@@ -37,7 +37,8 @@ const REVERSED_WIDTH_SHARE: usize = 20;
 const MIN_REVERSED_HEIGHT_PIXELS: usize = 12;
 const MAX_REVERSED_AREA_PERCENT: usize = 50;
 const MIN_REVERSED_FILL_PERCENT: usize = 60;
-const MIN_REVERSED_EDGE_PERCENT: usize = 90;
+const MAX_REVERSED_NOTCH_PERCENT: usize = 5;
+const MIN_GLYPH_HEIGHT_PIXELS: usize = 4;
 const MIN_SPECKLE_PERCENT: u64 = 2;
 const INK_PERCENTILE: f64 = 0.005;
 const FAINT_PERCENT: u32 = 72;
@@ -620,47 +621,183 @@ pub(crate) fn invert(mut image: GrayImage) -> GrayImage {
     image
 }
 
-/// A box of an image's [`analysis`] copy, its columns and rows.
+/// The dark ground of light text set in a page of dark text, as a banner, a table header or a
+/// speech bubble is, in an image's [`analysis`] copy: the box of its columns and rows, and its
+/// outline within the box, row by row, true where the ground or the text it encloses is, and the
+/// mean grey levels of its ground and of its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Region {
     across: Range<usize>,
     down: Range<usize>,
+    outline: Vec<bool>,
+    ground: u8,
+    text: u8,
+}
+
+struct Mark {
+    across: Range<usize>,
+    down: Range<usize>,
+}
+
+impl Mark {
+    fn right_of(&self, other: &Mark) -> bool {
+        self.across.start >= other.across.end
+            && self.down.start < other.down.end
+            && other.down.start < self.down.end
+    }
+}
+
+fn neighbours(index: usize, width: usize, height: usize) -> [Option<usize>; 4] {
+    let (x, y) = (index % width, index / width);
+    [
+        (x > 0).then(|| index - 1),
+        (x + 1 < width).then(|| index + 1),
+        (y > 0).then(|| index - width),
+        (y + 1 < height).then(|| index + width),
+    ]
+}
+
+fn flood(
+    width: usize,
+    height: usize,
+    member: impl Fn(usize) -> bool,
+    seeds: impl IntoIterator<Item = usize>,
+    reached: &mut [bool],
+) -> Vec<(Range<usize>, Range<usize>, usize)> {
+    let mut pending = Vec::new();
+    let mut groups = Vec::new();
+    for seed in seeds {
+        if reached[seed] || !member(seed) {
+            continue;
+        }
+        reached[seed] = true;
+        pending.push(seed);
+        let (mut left, mut top) = (seed % width, seed / width);
+        let (mut right, mut bottom) = (left, top);
+        let mut cells = 0;
+        while let Some(index) = pending.pop() {
+            cells += 1;
+            let (x, y) = (index % width, index / width);
+            left = left.min(x);
+            right = right.max(x);
+            top = top.min(y);
+            bottom = bottom.max(y);
+            for neighbour in neighbours(index, width, height).into_iter().flatten() {
+                if !reached[neighbour] && member(neighbour) {
+                    reached[neighbour] = true;
+                    pending.push(neighbour);
+                }
+            }
+        }
+        groups.push((left..right + 1, top..bottom + 1, cells));
+    }
+    groups
+}
+
+fn notches(outline: &[bool], width: usize) -> usize {
+    outline
+        .chunks_exact(width)
+        .map(|row| {
+            let first = row.iter().position(|&inside| inside);
+            let last = row.iter().rposition(|&inside| inside);
+            match (first, last) {
+                (Some(first), Some(last)) => {
+                    row[first..=last].iter().filter(|&&cell| !cell).count()
+                }
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
+fn transposed(grid: &[bool], width: usize) -> Vec<bool> {
+    let height = grid.len() / width;
+    (0..width)
+        .flat_map(|x| (0..height).map(move |y| grid[y * width + x]))
+        .collect()
 }
 
 impl Region {
-    /// Whether the region of `pixels` dark pixels, connected, that this box bounds is the dark
-    /// ground of light text set in a page of dark text, as a banner or a table header is: at
-    /// least a [`REVERSED_WIDTH_SHARE`]th as wide as the image and [`MIN_REVERSED_HEIGHT_PIXELS`]
-    /// high, which no letter of the page's text is, at most [`MAX_REVERSED_AREA_PERCENT`]% of
-    /// the image, unlike the dark ground around a page photographed on a table, at least
-    /// [`MIN_REVERSED_FILL_PERCENT`]% dark, unlike the frame of a table, and dark along
-    /// [`MIN_REVERSED_EDGE_PERCENT`]% of each of its four edges, unlike a word of bold text.
-    fn reversed(&self, analysis: &GrayImage, threshold: u32, pixels: usize) -> bool {
+    /// The dark ground that the box `across` by `down` bounds, of `pixels` dark pixels
+    /// connected, when it is the ground of light text set in a page of dark text: at least a
+    /// [`REVERSED_WIDTH_SHARE`]th as wide as the image and [`MIN_REVERSED_HEIGHT_PIXELS`] high,
+    /// which no letter of the page's text is, at most [`MAX_REVERSED_AREA_PERCENT`]% of the image,
+    /// unlike the dark ground around a page photographed on a table, and with an outline (the
+    /// box but for the light that reaches in from its edges) that is at least
+    /// [`MIN_REVERSED_FILL_PERCENT`]% dark, unlike the frame of a table, that the light cuts
+    /// notches of at most [`MAX_REVERSED_NOTCH_PERCENT`]% of it into, unlike a word of bold text,
+    /// and that encloses text: light marks, two of them side by side, and at least half of them
+    /// [`MIN_GLYPH_HEIGHT_PIXELS`] high, unlike the specks and lines of a photo or a woodcut.
+    /// Its outline may be round, as a speech bubble's, a button's or a sticker's is.
+    fn reversed(
+        analysis: &GrayImage,
+        threshold: u32,
+        across: Range<usize>,
+        down: Range<usize>,
+        pixels: usize,
+    ) -> Option<Self> {
         let (width, height) = (analysis.width() as usize, analysis.height() as usize);
-        let area = self.across.len() * self.down.len();
-        if self.across.len() * REVERSED_WIDTH_SHARE < width
-            || self.down.len() < MIN_REVERSED_HEIGHT_PIXELS
+        let (columns, rows) = (across.len(), down.len());
+        let area = columns * rows;
+        if columns * REVERSED_WIDTH_SHARE < width
+            || rows < MIN_REVERSED_HEIGHT_PIXELS
             || area * 100 > width * height * MAX_REVERSED_AREA_PERCENT
-            || pixels * 100 < area * MIN_REVERSED_FILL_PERCENT
         {
-            return false;
+            return None;
         }
         let levels = analysis.as_raw();
-        let dark = |x: usize, y: usize| u32::from(levels[y * width + x]) < threshold;
-        let dark_along =
-            |count: usize, length: usize| count * 100 >= length * MIN_REVERSED_EDGE_PERCENT;
-        let (left, right) = (self.across.start, self.across.end - 1);
-        let (top, bottom) = (self.down.start, self.down.end - 1);
-        [top, bottom].into_iter().all(|y| {
-            dark_along(
-                self.across.clone().filter(|&x| dark(x, y)).count(),
-                self.across.len(),
-            )
-        }) && [left, right].into_iter().all(|x| {
-            dark_along(
-                self.down.clone().filter(|&y| dark(x, y)).count(),
-                self.down.len(),
-            )
+        let light: Vec<bool> = down
+            .clone()
+            .flat_map(|y| {
+                levels[y * width + across.start..y * width + across.end]
+                    .iter()
+                    .map(|&level| u32::from(level) >= threshold)
+            })
+            .collect();
+        let edges = (0..columns)
+            .flat_map(|x| [x, (rows - 1) * columns + x])
+            .chain((0..rows).flat_map(|y| [y * columns, y * columns + columns - 1]));
+        let mut outside = vec![false; area];
+        flood(columns, rows, |cell| light[cell], edges, &mut outside);
+        let outline: Vec<bool> = outside.iter().map(|&cell| !cell).collect();
+        let inside = outline.iter().filter(|&&cell| cell).count();
+        if pixels * 100 < inside * MIN_REVERSED_FILL_PERCENT
+            || (notches(&outline, columns) + notches(&transposed(&outline, columns), rows)) * 100
+                > inside * MAX_REVERSED_NOTCH_PERCENT
+        {
+            return None;
+        }
+        let mean = |want_light: bool| {
+            let (sum, count) = (0..area)
+                .filter(|&cell| outline[cell] && light[cell] == want_light)
+                .map(|cell| {
+                    let (x, y) = (across.start + cell % columns, down.start + cell / columns);
+                    u64::from(levels[y * width + x])
+                })
+                .fold((0, 0), |(sum, count), level| (sum + level, count + 1));
+            (sum / u64::max(count, 1)) as u8
+        };
+        let (ground, text) = (mean(false), mean(true));
+        let mut seen = outside;
+        let marks: Vec<Mark> = flood(columns, rows, |cell| light[cell], 0..area, &mut seen)
+            .into_iter()
+            .map(|(across, down, _)| Mark { across, down })
+            .collect();
+        let mut glyphs: Vec<&Mark> = marks
+            .iter()
+            .filter(|mark| mark.down.len() >= MIN_GLYPH_HEIGHT_PIXELS)
+            .collect();
+        glyphs.sort_by_key(|mark| mark.across.start);
+        let side_by_side = glyphs
+            .iter()
+            .enumerate()
+            .any(|(index, left)| glyphs[index + 1..].iter().any(|right| right.right_of(left)));
+        (glyphs.len() * 2 >= marks.len() && side_by_side).then_some(Self {
+            across,
+            down,
+            outline,
+            ground,
+            text,
         })
     }
 }
@@ -672,53 +809,25 @@ pub(crate) fn reversed_regions(analysis: &GrayImage) -> Vec<Region> {
     let (width, height) = (analysis.width() as usize, analysis.height() as usize);
     let levels = analysis.as_raw();
     let threshold = ink_threshold(analysis);
-    let dark = |index: usize| u32::from(levels[index]) < threshold;
     let mut seen = vec![false; levels.len()];
-    let mut pending = Vec::new();
-    let mut regions = Vec::new();
-    for start in 0..levels.len() {
-        if seen[start] || !dark(start) {
-            continue;
-        }
-        seen[start] = true;
-        pending.push(start);
-        let (mut left, mut top) = (start % width, start / width);
-        let (mut right, mut bottom) = (left, top);
-        let mut pixels = 0;
-        while let Some(index) = pending.pop() {
-            pixels += 1;
-            let (x, y) = (index % width, index / width);
-            left = left.min(x);
-            right = right.max(x);
-            top = top.min(y);
-            bottom = bottom.max(y);
-            let neighbours = [
-                (x > 0).then(|| index - 1),
-                (x + 1 < width).then(|| index + 1),
-                (y > 0).then(|| index - width),
-                (y + 1 < height).then(|| index + width),
-            ];
-            for neighbour in neighbours.into_iter().flatten() {
-                if !seen[neighbour] && dark(neighbour) {
-                    seen[neighbour] = true;
-                    pending.push(neighbour);
-                }
-            }
-        }
-        let region = Region {
-            across: left..right + 1,
-            down: top..bottom + 1,
-        };
-        if region.reversed(analysis, threshold, pixels) {
-            regions.push(region);
-        }
-    }
-    regions
+    flood(
+        width,
+        height,
+        |index| u32::from(levels[index]) < threshold,
+        0..levels.len(),
+        &mut seen,
+    )
+    .into_iter()
+    .filter_map(|(across, down, pixels)| {
+        Region::reversed(analysis, threshold, across, down, pixels)
+    })
+    .collect()
 }
 
-/// The grey levels of an image with those inside each region of its [`analysis`] copy
-/// inverted, dark for light: only the pixels wholly within a region, so none of the light
-/// ground around it is made dark.
+/// The grey levels of an image with those inside the outline of each region of its
+/// [`analysis`] copy inverted, dark for light, and stretched so that the region's ground turns
+/// white and its text black, as on the paper around it: only the pixels whose every part lies
+/// within an outline, so none of the light ground around it is made dark.
 pub(crate) fn invert_regions(
     mut image: GrayImage,
     analysis: &GrayImage,
@@ -726,22 +835,48 @@ pub(crate) fn invert_regions(
 ) -> GrayImage {
     let width = image.width() as usize;
     let height = image.height() as usize;
-    let across = width as f64 / f64::from(analysis.width());
-    let down = height as f64 / f64::from(analysis.height());
-    let inner = |range: &Range<usize>, factor: f64, limit: usize| {
-        (range.start as f64 * factor).ceil() as usize
-            ..((range.end as f64 * factor).floor() as usize).min(limit)
+    let across = f64::from(analysis.width()) / width as f64;
+    let down = f64::from(analysis.height()) / height as f64;
+    let covered = |index: usize, factor: f64| {
+        (index as f64 * factor).floor() as usize..((index + 1) as f64 * factor).ceil() as usize
+    };
+    let columns: Vec<Range<usize>> = (0..width).map(|x| covered(x, across)).collect();
+    let within = |cells: &Range<usize>, range: &Range<usize>| {
+        range.start <= cells.start && cells.end <= range.end
     };
     for region in regions {
-        let columns = inner(&region.across, across, width);
-        let rows = inner(&region.down, down, height);
-        for row in image
+        let span = f64::from(region.text.saturating_sub(region.ground).max(1));
+        let stretched: Vec<u8> = (0..=255u8)
+            .map(|level| {
+                let towards_ground = f64::from(region.text.saturating_sub(level)) / span;
+                (towards_ground * f64::from(WHITE))
+                    .round()
+                    .min(f64::from(WHITE)) as u8
+            })
+            .collect();
+        let outlined = |x: &Range<usize>, y: &Range<usize>| {
+            y.clone().all(|row| {
+                let start = (row - region.down.start) * region.across.len();
+                x.clone()
+                    .all(|column| region.outline[start + column - region.across.start])
+            })
+        };
+        let first = (region.down.start as f64 / down).floor() as usize;
+        let last = ((region.down.end as f64 / down).ceil() as usize).min(height);
+        for (y, row) in image
             .chunks_exact_mut(width)
-            .skip(rows.start)
-            .take(rows.len())
+            .enumerate()
+            .take(last)
+            .skip(first)
         {
-            for level in &mut row[columns.clone()] {
-                *level = !*level;
+            let rows = covered(y, down);
+            if !within(&rows, &region.down) {
+                continue;
+            }
+            for (level, cells) in row.iter_mut().zip(&columns) {
+                if within(cells, &region.across) && outlined(cells, &rows) {
+                    *level = stretched[usize::from(*level)];
+                }
             }
         }
     }
@@ -947,19 +1082,113 @@ pub(crate) mod tests {
         let page = page_with_banner();
         let analysis = analysis(&page);
         let regions = reversed_regions(&analysis);
-        assert_eq!(
-            regions,
-            [Region {
-                across: 40..360,
-                down: 112..178
-            }]
-        );
+        assert_eq!(boxes(&regions), [(40..360, 112..178)]);
         let original = page.gray();
         let inverted = invert_regions(original.clone().into_owned(), &analysis, &regions);
         for (x, y, level) in inverted.enumerate_pixels() {
             let banner = BANNER_ACROSS.contains(&x) && BANNER_DOWN.contains(&y);
             let was = original.get_pixel(x, y).0[0];
             assert_eq!(level.0[0], if banner { !was } else { was }, "{x}, {y}");
+        }
+    }
+
+    fn boxes(regions: &[Region]) -> Vec<(Range<usize>, Range<usize>)> {
+        regions
+            .iter()
+            .map(|region| (region.across.clone(), region.down.clone()))
+            .collect()
+    }
+
+    const BUBBLE_GROUND: u8 = 120;
+
+    /// Light strokes the size of letters, three lines of them, in the box `across` by `down`.
+    fn letter(x: u32, y: u32, across: &Range<u32>, down: &Range<u32>) -> bool {
+        across.contains(&x) && down.contains(&y) && (y - down.start) % 30 < 14 && x % 16 < 10
+    }
+
+    fn within_ellipse(x: u32, y: u32, centre: (u32, u32), radii: (u32, u32)) -> bool {
+        let dx = (f64::from(x) - f64::from(centre.0)) / f64::from(radii.0);
+        let dy = (f64::from(y) - f64::from(centre.1)) / f64::from(radii.1);
+        dx * dx + dy * dy <= 1.0
+    }
+
+    fn within_rounded(x: u32, y: u32, across: &Range<u32>, down: &Range<u32>, radius: u32) -> bool {
+        if !across.contains(&x) || !down.contains(&y) {
+            return false;
+        }
+        let cx = x.clamp(across.start + radius, across.end - 1 - radius);
+        let cy = y.clamp(down.start + radius, down.end - 1 - radius);
+        let (dx, dy) = (x.abs_diff(cx), y.abs_diff(cy));
+        dx * dx + dy * dy <= radius * radius
+    }
+
+    #[test]
+    fn inverts_light_text_in_a_round_bubble_and_none_of_the_light_around_it() {
+        let rounded = GrayImage::from_fn(600, 400, |x, y| {
+            let bubble = within_rounded(x, y, &(60..400), &(60..220), 40);
+            let text = letter(x, y, &(100..360), &(90..190));
+            Luma([if bubble && !text {
+                BUBBLE_GROUND
+            } else {
+                WHITE
+            }])
+        });
+        let elliptical = GrayImage::from_fn(600, 400, |x, y| {
+            let bubble = within_ellipse(x, y, (300, 200), (220, 110));
+            let text = letter(x, y, &(170..430), &(150..250));
+            Luma([if bubble && !text {
+                BUBBLE_GROUND
+            } else {
+                WHITE
+            }])
+        });
+        for (image, bubble) in [
+            (rounded, (60..400, 60..220)),
+            (elliptical, (80..521, 90..311)),
+        ] {
+            let regions = reversed_regions(&image);
+            assert_eq!(boxes(&regions), std::slice::from_ref(&bubble));
+            let inverted = invert_regions(image.clone(), &image, &regions);
+            let (across, down) = bubble;
+            for (x, y, level) in inverted.enumerate_pixels() {
+                let was = image.get_pixel(x, y).0[0];
+                let outlined = {
+                    let region = &regions[0];
+                    let (x, y) = (x as usize, y as usize);
+                    across.contains(&x)
+                        && down.contains(&y)
+                        && region.outline[(y - down.start) * across.len() + x - across.start]
+                };
+                let expected = match (outlined, was) {
+                    (false, _) => was,
+                    (true, WHITE) => 0,
+                    (true, _) => WHITE,
+                };
+                assert_eq!(level.0[0], expected, "{x}, {y}");
+            }
+            assert_eq!(
+                inverted.get_pixel(across.start as u32, down.start as u32).0[0],
+                WHITE
+            );
+        }
+    }
+
+    #[test]
+    fn inverts_no_bold_letters_nor_photo() {
+        let touching_rings = GrayImage::from_fn(600, 400, |x, y| {
+            let ring = |cx| {
+                within_ellipse(x, y, (cx, 200), (60, 60))
+                    && !within_ellipse(x, y, (cx, 200), (24, 24))
+            };
+            Luma([if ring(200) || ring(318) { 0 } else { WHITE }])
+        });
+        let photo = GrayImage::from_fn(600, 400, |x, y| {
+            let inside = (100..400).contains(&x) && (100..300).contains(&y);
+            let speck = (x * 7 + y * 13) % 23 == 0 || (x / 3 * 5 + y / 2 * 11) % 41 == 0;
+            Luma([if inside && !speck { 40 } else { WHITE }])
+        });
+        for image in [touching_rings, photo] {
+            assert_eq!(reversed_regions(&image), []);
         }
     }
 

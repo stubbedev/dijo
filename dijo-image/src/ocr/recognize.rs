@@ -659,9 +659,11 @@ impl Oriented {
 }
 
 /// An upright image turned by the quarter turns detection found, its light text on a dark
-/// ground inverted, its specks cleared, its background normalised when the lighting is uneven
-/// and its faint marks whitened otherwise, its skew corrected, and its regions of light text on
-/// a dark ground inverted: prepared up to scaling it, which depends on the script it is read in.
+/// ground inverted, its specks cleared, its regions of light text on a dark ground inverted, its
+/// background normalised when the lighting is uneven and its faint marks whitened otherwise, and
+/// its skew corrected: prepared up to scaling it, which depends on the script it is read in. The
+/// regions are inverted before the lighting is judged, since a dark ground reads as shadow and
+/// normalising it away takes its text with it.
 struct Unscaled {
     image: Arc<Readable>,
     inverted: bool,
@@ -691,9 +693,24 @@ impl Unscaled {
         if despeckled {
             gray = Cow::Owned(prepare::despeckle(&gray));
         }
-        let (analysis, uneven_lighting, gray) = if inverted || despeckled {
+        let (analysis, gray) = if inverted || despeckled {
             let made = Bitmap::Gray(gray.into_owned());
+            (prepare::analysis(&made), Cow::Owned(made.into_gray()))
+        } else {
+            (analysis, gray)
+        };
+        let reversed = prepare::reversed_regions(&analysis);
+        let (analysis, uneven_lighting, gray) = if !reversed.is_empty() {
+            let made = Bitmap::Gray(prepare::invert_regions(
+                gray.into_owned(),
+                &analysis,
+                &reversed,
+            ));
             let analysis = prepare::analysis(&made);
+            let uneven_lighting = prepare::uneven_lighting(&made, &analysis);
+            (analysis, uneven_lighting, Cow::Owned(made.into_gray()))
+        } else if inverted || despeckled {
+            let made = Bitmap::Gray(gray.into_owned());
             let uneven_lighting = prepare::uneven_lighting(&made, &analysis);
             (analysis, uneven_lighting, Cow::Owned(made.into_gray()))
         } else {
@@ -709,21 +726,10 @@ impl Unscaled {
         });
         let analysis = prepare::analysis(&evened);
         let skew_degrees = prepare::skew_degrees(&analysis);
-        let (image, analysis) = if skew_degrees != 0.0 {
-            let rotated = evened.rotated(skew_degrees);
-            let analysis = prepare::analysis(&rotated);
-            (rotated, analysis)
+        let image = if skew_degrees != 0.0 {
+            evened.rotated(skew_degrees)
         } else {
-            (evened, analysis)
-        };
-        let reversed = prepare::reversed_regions(&analysis);
-        let image = match reversed.is_empty() {
-            true => image,
-            false => Bitmap::Gray(prepare::invert_regions(
-                image.into_gray(),
-                &analysis,
-                &reversed,
-            )),
+            evened
         };
         Self {
             image: Arc::new(Readable::of(image, density)),
@@ -2201,6 +2207,15 @@ mod tests {
         if despeckled {
             image = Bitmap::Gray(prepare::despeckle(&image.gray()));
         }
+        let analysis = prepare::analysis(&image);
+        let reversed = prepare::reversed_regions(&analysis);
+        if !reversed.is_empty() {
+            image = Bitmap::Gray(prepare::invert_regions(
+                image.into_gray(),
+                &analysis,
+                &reversed,
+            ));
+        }
         let uneven_lighting = prepare::uneven_lighting(&image, &prepare::analysis(&image));
         image = Bitmap::Gray(if uneven_lighting {
             prepare::normalise_background(image.gray().into_owned())
@@ -2210,15 +2225,6 @@ mod tests {
         let skew_degrees = prepare::skew_degrees(&prepare::analysis(&image));
         if skew_degrees != 0.0 {
             image = image.rotated(skew_degrees);
-        }
-        let analysis = prepare::analysis(&image);
-        let reversed = prepare::reversed_regions(&analysis);
-        if !reversed.is_empty() {
-            image = Bitmap::Gray(prepare::invert_regions(
-                image.into_gray(),
-                &analysis,
-                &reversed,
-            ));
         }
         let scale = prepare::scale_factor(&image, MAX_PIXELS, reduce);
         if scale != 1.0 {
@@ -2649,6 +2655,16 @@ mod tests {
         let kept = recognizer.read_unwarped(read, &image).unwrap();
         assert_eq!(unwarpings(), before);
         assert!(!kept.prepared.unwarped);
+    }
+
+    #[test]
+    fn reads_light_text_in_a_round_bubble_on_a_light_page() {
+        let read = recognized("speech-bubble-scan.png");
+        let report = read.report(None);
+        assert!(report.contains("\"inverted\":false"), "{report}");
+        assert!(report.contains("\"inverted_regions\":1"), "{report}");
+        let text = read.text().unwrap();
+        assert!(text.contains("Ooops"), "{text}");
     }
 
     #[test]

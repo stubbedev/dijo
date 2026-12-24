@@ -77,6 +77,7 @@
 | hyphenated.pdf --no-normalize hyphenation | hyphenation | 0.029 | 0.290 | 0.858 | 0.253 | 1.000 |
 | prose-scan-inverted.png | ocr | 0.000 | 0.000 | 1.000 | 0.000 | 1.000 |
 | prose-scan-reversed-regions.png | ocr | 0.000 | 0.000 | 1.000 | 0.000 | 1.000 |
+| speech-bubble-scan.png | ocr | 0.000 | 0.000 | 1.000 | 0.000 | 1.000 |
 | prose-scan-72dpi.png | ocr | 0.001 | 0.007 | 0.993 | 0.007 | 1.000 |
 | prose-scan-100dpi-degraded.png | ocr | 0.010 | 0.036 | 0.964 | 0.036 | 0.833 |
 | prose-scan-600dpi.png | ocr | 0.000 | 0.000 | 1.000 | 0.000 | 1.000 |
@@ -228,7 +229,7 @@
 | thai-scan.png | ocr | 0.028 | 0.018 | 0.986 | 0.014 | 0.667 |
 | hindi-scan.png | ocr | 0.000 | 0.000 | 1.000 | 0.000 | 1.000 |
 | hebrew-scan.png | ocr | 0.000 | 0.000 | 1.000 | 0.000 | 1.000 |
-| quixote-1605.pdf | ocr | 0.057 | 0.204 | 0.822 | 0.178 | 0.600 |
+| quixote-1605.pdf | ocr | 0.057 | 0.208 | 0.818 | 0.182 | 0.600 |
 | arbeiter-zeitung-1895.jpg | ocr | 0.044 | 0.118 | 0.906 | 0.106 | 0.640 |
 | neue-freie-presse-1895.tif | ocr | 0.161 | 0.276 | 0.842 | 0.170 | 0.262 |
 | more-epigrammata-1520.jpg | ocr | 0.043 | 0.240 | 0.832 | 0.224 | 0.500 |
@@ -240,7 +241,7 @@
 | hindi-diksita-1895-01.jpg | ocr | 0.146 | 0.327 | 0.673 | 0.271 | 0.500 |
 | hindi-diksita-1895-02.jpg | ocr | 0.228 | 0.478 | 0.565 | 0.416 | 0.500 |
 | arabic-wikipedia-dolphin-scan.png | ocr | 0.073 | 0.180 | 0.861 | 0.131 | 0.600 |
-| arabic-wikipedia-village-scan.png | ocr | 0.365 | 0.822 | 0.887 | 0.452 | 0.000 |
+| arabic-wikipedia-village-scan.png | ocr | 0.366 | 0.822 | 0.887 | 0.452 | 0.000 |
 | japanese-ndl-1910s.jpg | ocr | 0.233 | 0.153 | 0.853 | 0.075 | 0.500 |
 | japanese-ndl-1920s.jpg | ocr | 0.136 | 0.091 | 0.912 | 0.087 | 0.500 |
 | russian-vaska-1901.jpg | ocr | 0.030 | 0.143 | 0.882 | 0.139 | 0.400 |
@@ -285,7 +286,7 @@
 | lithuanian-cp1257.txt | legacy-encoding | 0.000 | 0.000 | 1.000 | 0.000 | 1.000 |
 | lithuanian-iso-8859-13.txt | legacy-encoding | 0.000 | 0.000 | 1.000 | 0.000 | 1.000 |
 | unlv-news-8229-025.tif | ocr | 0.014 | 0.008 | 0.994 | 0.008 | 0.944 |
-| unlv-spanish-news-7601-039.tif | ocr | 0.088 | 0.092 | 0.932 | 0.022 | 0.833 |
+| unlv-spanish-news-7601-039.tif | ocr | 0.097 | 0.103 | 0.932 | 0.030 | 0.750 |
 | unlv-letter-8505-001.tif | ocr | 0.013 | 0.007 | 0.993 | 0.000 | 1.000 |
 | unlv-legal-9464-015.tif | ocr | 0.015 | 0.023 | 1.000 | 0.023 | 1.000 |
 | unlv-report-9500-023.tif | ocr | 0.002 | 0.003 | 0.998 | 0.002 | 1.000 |

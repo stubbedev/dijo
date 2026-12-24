@@ -190,6 +190,9 @@ magick "$work/scan-300.png" -colorspace Gray -depth 8 -density 300 -compress jpe
 magick "$work/scan-300.png" -colorspace Gray -negate -depth 8 "$corpus/prose-scan-inverted.png"
 magick "$work/scan-300.png" -colorspace Gray -region 2081x127+200+226 -negate -region 2081x356+200+682 -negate +region \
     -depth 8 "$corpus/prose-scan-reversed-regions.png"
+magick -size 1400x900 xc:white -fill '#f26a6a' -draw 'roundrectangle 60,60 700,260 40,40' \
+    -font Noto-Sans-Bold -pointsize 110 -fill white -annotate +110+210 'Ooops!' \
+    -fill '#c8cdd8' -draw 'ellipse 900,650 380,160 0,360' -colorspace Gray -depth 8 "$corpus/speech-bubble-scan.png"
 magick "$work/scan-300.png" -colorspace Gray -quality 90 "$corpus/prose-scan.webp"
 magick "$work/scan-300.png" -colorspace Gray -quality 90 "$corpus/prose-scan.heic"
 magick "$work/scan-300.png" -colorspace Gray -quality 90 "$corpus/prose-scan.avif"

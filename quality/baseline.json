@@ -2113,6 +2113,13 @@
     "spurious": 0.0,
     "reading_order": 1.0
   },
+  "speech-bubble-scan.png": {
+    "character_error_rate": 0.0,
+    "token_error_rate": 0.0,
+    "recall": 1.0,
+    "spurious": 0.0,
+    "reading_order": 1.0
+  },
   "swedish-cp1252.txt": {
     "character_error_rate": 0.0,
     "token_error_rate": 0.0,
@@ -2324,11 +2331,11 @@
     "reading_order": 1.0
   },
   "unlv-spanish-news-7601-039.tif": {
-    "character_error_rate": 0.08837825894829872,
-    "token_error_rate": 0.09210526315789473,
+    "character_error_rate": 0.0967741935483871,
+    "token_error_rate": 0.10263157894736842,
     "recall": 0.9315789473684211,
-    "spurious": 0.022099447513812154,
-    "reading_order": 0.8333333333333334
+    "spurious": 0.030136986301369864,
+    "reading_order": 0.75
   },
   "unlv-table-9521-052.tif": {
     "character_error_rate": 0.18753606462781305,
