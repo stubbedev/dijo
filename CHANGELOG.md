@@ -1,3 +1,15 @@
+# 0.2.25 (2026-12-24)
+
+### Fixed
+
+* Light text on a dark or coloured region with a rounded or elliptical outline, such as a speech bubble, button or
+  sticker, is read on a page that is otherwise dark on light. Only regions dark along all four edges of their box
+  were inverted, and a mid-tone region was taken for shadow and whitened before it was looked for (#425).
+
+### Changed
+
+* Rust dependencies are updated (#428).
+
 # 0.2.24 (2026-12-22)
 
 ### Changed
