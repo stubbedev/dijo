@@ -1,0 +1,15 @@
+name: Set up Nix
+description: Install Nix with the xilo cache as a substituter; given a token, every path the job builds is pushed to it
+inputs:
+  xilo-token:
+    description: Push token for the xilo cache, empty to only pull, as for a pull request from a fork
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+    - uses: stubbedev/xilo@ef469576c6603d3d34360505a680ab544108b992 # v2.0.10
+      with:
+        url: https://xilos.dev
+        cache: stubbedev/main
+        token: ${{ inputs.xilo-token }}
