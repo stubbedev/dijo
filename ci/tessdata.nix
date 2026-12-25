@@ -5,6 +5,7 @@
 let
   inherit (pkgs) lib;
   pinned = import ./pinned.nix lib ./tessdata.env;
+  fetchurl = import ./fetchurl.nix pkgs;
   base = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${pinned.TESSDATA_COMMIT}";
   rows = builtins.filter (line: line != "" && !(lib.hasPrefix "#" line)) (
     lib.splitString "\n" (builtins.readFile ./tessdata.tsv)
@@ -17,14 +18,14 @@ let
     in
     {
       name = "${path}.traineddata";
-      path = pkgs.fetchurl {
+      path = fetchurl {
         url = "${base}/${path}.traineddata";
         sha256 = builtins.elemAt fields 1;
       };
     };
 in
 (pkgs.linkFarm "tessdata-fast" (map model rows)).overrideAttrs {
-  passthru.license = pkgs.fetchurl {
+  passthru.license = fetchurl {
     url = "${base}/LICENSE";
     sha256 = pinned.TESSDATA_LICENSE_SHA256;
   };

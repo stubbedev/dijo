@@ -10,11 +10,12 @@ pkgs.pkgsStatic.extend (
     tesseractSource =
       let
         pinned = import ./pinned.nix prev.lib ./vcpkg.env;
+        fetchurl = import ./fetchurl.nix pkgs;
         version = pinned.TESSERACT_VERSION;
       in
       {
         inherit version;
-        src = pkgs.fetchurl {
+        src = fetchurl {
           url = "https://github.com/tesseract-ocr/tesseract/archive/${version}.tar.gz";
           sha512 = pinned.TESSERACT_SHA512;
         };

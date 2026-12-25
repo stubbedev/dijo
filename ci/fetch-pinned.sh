@@ -1,4 +1,6 @@
-# shellcheck shell=bash
+# shellcheck shell=bash source-path=SCRIPTDIR
+
+source "$(dirname "${BASH_SOURCE[0]}")/fetch.env"
 
 sha256_of() {
     local sum
@@ -16,7 +18,7 @@ fetch_pinned() {
         return
     fi
     mkdir -p "$(dirname "$file")"
-    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 5 --max-time 600 \
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry "$FETCH_RETRIES" --max-time 600 \
         --output "$file.part" "$url"
     actual=$(sha256_of "$file.part")
     if [ "$actual" != "$sha256" ]; then
