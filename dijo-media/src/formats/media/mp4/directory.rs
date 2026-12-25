@@ -105,7 +105,7 @@ pub(super) struct Rational {
 impl Rational {
     /// The seconds the rational counts, none without a time scale.
     fn seconds(self) -> Option<f64> {
-        (self.denominator != 0).then(|| self.numerator as f64 / self.denominator as f64)
+        (self.denominator != 0).then_some(self.numerator as f64 / self.denominator as f64)
     }
 }
 

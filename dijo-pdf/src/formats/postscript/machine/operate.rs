@@ -66,7 +66,7 @@ impl Machine<'_, '_> {
             Op::Add => self.arithmetic(|a, b| Some(a + b))?,
             Op::Sub => self.arithmetic(|a, b| Some(a - b))?,
             Op::Mul => self.arithmetic(|a, b| Some(a * b))?,
-            Op::Div => self.arithmetic(|a, b| (b != 0.0).then(|| a / b))?,
+            Op::Div => self.arithmetic(|a, b| (b != 0.0).then_some(a / b))?,
             Op::Idiv => self.integral(|a, b| a.checked_div(b))?,
             Op::Mod => self.integral(|a, b| a.checked_rem(b))?,
             Op::Neg => self.unary(|a| -a)?,
